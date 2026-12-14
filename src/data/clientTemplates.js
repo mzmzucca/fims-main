@@ -642,6 +642,7 @@ export const CLIENT_TEMPLATES = {
   "Intercar KIA": BASE_TEMPLATE,
   "ISCTEM 1": BASE_TEMPLATE,
   "ISCTEM 2": BASE_TEMPLATE,
+  "ISCTEM AUDITORIO": BASE_TEMPLATE,
   "Karingani": BASE_TEMPLATE,
   "Multi Choice Torres Rani": BASE_TEMPLATE,
   "Pronova": BASE_TEMPLATE,

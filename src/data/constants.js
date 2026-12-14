@@ -79,6 +79,7 @@ export const SEED_LOCATIONS = [
   { id: 52, name: "Radisson Novo", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 53, name: "Ata Construções", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 54, name: "Baia Mall", address: "Maputo, Moçambique", supervisor_id: 3 },
+ {  id: 55, name: "ISCTEM AUDITORIO", address: "Maputo, Moçambique", supervisor_id: 3},
 ];
 /**
  * Busca template pelo nome do cliente - VERSÃO ASSÍNCRONA
