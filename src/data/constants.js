@@ -26,7 +26,6 @@ export const PRIORITY_LEVELS = {
 // Lista de localizações
 export const SEED_LOCATIONS = [
   { id: 1, name: "Baker Hughes", address: "Maputo, Moçambique", supervisor_id: 3 },
-  { id: 2, name: "Bayport", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 3, name: "Biofund", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 4, name: "Broll S & C", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 5, name: "Casino", address: "Maputo, Moçambique", supervisor_id: 3 },
@@ -36,7 +35,6 @@ export const SEED_LOCATIONS = [
   { id: 9, name: "Comité Olímpico", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 10, name: "Commotor GMS", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 11, name: "Condomínio JN130", address: "Maputo, Moçambique", supervisor_id: 3 },
-  { id: 12, name: "EGPAF", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 13, name: "ExxonMobil", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 14, name: "FCDO", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 15, name: "GAPI", address: "Maputo, Moçambique", supervisor_id: 3 },
@@ -50,7 +48,6 @@ export const SEED_LOCATIONS = [
   { id: 23, name: "Karingani", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 24, name: "Multi Choice Torres Rani", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 25, name: "Pronova", address: "Maputo, Moçambique", supervisor_id: 3 },
-  { id: 26, name: "Radisson", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 27, name: "Shopping 24", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 28, name: "Siemens", address: "Maputo, Moçambique", supervisor_id: 3 },
   { id: 29, name: "SIP", address: "Maputo, Moçambique", supervisor_id: 3 },

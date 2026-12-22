@@ -256,14 +256,37 @@ function AppContent() {
   useEffect(() => {
     async function loadData() {
       try {
-        const [savedInspections, savedUsers, savedLocations, savedLogs] = await Promise.all([
+        const LOCATION_MIGRATION_VERSION = "2026-12-excel-v1";
+
+        const [
+          savedInspections,
+          savedUsers,
+          savedLocations,
+          savedLogs,
+          savedLocationMigrationVersion
+        ] = await Promise.all([
           dataStore.get(STORAGE_KEYS.INSPECTIONS),
           dataStore.get(STORAGE_KEYS.USERS),
           dataStore.get(STORAGE_KEYS.LOCATIONS),
           dataStore.get(STORAGE_KEYS.LOGS),
+          dataStore.get("fims_locations_migration_version"),
         ]);
+
         setInspections(savedInspections || genSeedInspections());
-        setLocations(savedLocations || SEED_LOCATIONS);
+
+        // MIGRAÇÃO: sincronizar a lista operacional com a lista oficial do Excel.
+        // Executada apenas uma vez por versão. Não altera o histórico de inspecções.
+        if (savedLocationMigrationVersion !== LOCATION_MIGRATION_VERSION) {
+          await dataStore.set(STORAGE_KEYS.LOCATIONS, SEED_LOCATIONS);
+          await dataStore.set(
+            "fims_locations_migration_version",
+            LOCATION_MIGRATION_VERSION
+          );
+          setLocations(SEED_LOCATIONS);
+          console.log("[App] Lista oficial de clientes actualizada:", SEED_LOCATIONS.length);
+        } else {
+          setLocations(savedLocations || SEED_LOCATIONS);
+        }
         
         let loadedUsers = savedUsers || SEED_USERS;
         try {
