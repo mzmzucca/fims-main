@@ -108,3 +108,54 @@ Nenhum resultado de teste foi fabricado; os NOT RUN têm a dependência indicada
 5. **Ids históricos não mapeáveis** (`usr_N` antigos fora do padrão) — a migração devolve contadores finais; se >0, inspecionar manualmente antes de apagar.
 6. **Testes E2E multi-dispositivo** (notificação visível após relogin noutro dispositivo; broadcast lido por 1 não afeta os outros) — executar em staging com 2 contas reais; evidência: screenshots + queries.
 7. **Rotação de credenciais** — a anon/publishable key está exposta no bundle (por design); recomenda-se rotação periódica via Dashboard (Authorized Keys) e nenhuma service_role no código (verificado — não existe no repositório).
+
+---
+
+# APÊNDICE W4 — System Optimisation and Functional Consolidation (2026-12)
+
+**Commits:** `dd05f28` (W4 migração locations) · `26232b8` (Fase 2) · `2612bde` (Fase 3) · `ff172c9` (Fases 4+5) · actual (Fases 6–8)
+**Spec:** FIMS – SYSTEM OPTIMISATION AND FUNCTIONAL CONSOLIDATION (8 fases)
+
+## A. Estado por fase
+
+| Fase | Âmbito | Estado | Notas |
+|---|---|---|---|
+| 1 | Auditoria | **Concluída** | Relatório de audit pretérito; planos W4/W5 |
+| W4 (DB) | Migração locations lifecycle | **Aplicada na BD** | soft-delete, auditoria, seed protection |
+| 2 | Gestão de clientes (CRUD Supabase) | **Concluída** | soft-delete, operações em massa, bootstrap protegido, realtime |
+| 3 | Inspeções: filtro mês/ano + resumo mensal | **Concluída** | mês corrente por defeito, navegação `‹ mês ›`, "todos os períodos"; fix `.oxlintrc.json` (`import/order` nunca existiu no oxlint) |
+| 4 | Notificações | **Concluída** | filtros Hoje/7d/30d/personalizado/todas; dedupe por `dedupe_key` (merge no CommsContext + rede de segurança na página); lembretes com estado por inspeção (1×/dia, limpos ao concluir); escalonamento cliente = rede de segurança que **envia notificações reais** via `fims_notify` com dedupe_key `esc:{defect}:{level}` (idêntica ao servidor → nunca duplica com pg_cron) |
+| 5 | CAPA consolidada | **Concluída** (código) / **BD: re-executar W5** | lifecycle 8 estados; investigação (5 Whys, RCA + categoria, fishbone 6M, ações); evidências ANTES/DEPOIS obrigatórias lado a lado; verificador ≠ executor (cliente + trigger SQL); linha do tempo `fims_capa_history` (trigger auto-log + backfill) |
+| 6 | Limpeza de navegação | **Concluída** | página Alertas removida (Sidebar, App, `Alerts.jsx` apagado, traduções); **mantidos** `defectService`, `defectLogic`, `escalationService`, `fims_defects` e página Defeitos; sessões salvas em `alerts` redirecionam para `defects` |
+| 7 | Remover SEED_USERS | **Concluída** | `SEED_USERS` e `genSeedInspections` (60 inspecções demo atribuídas a utilizadores seed) removidos; utilizadores vêm sempre de `fims_users` (cache localStorage como fallback offline); `escalationService` recebe utilizadores reais por parâmetro; cores de inspetor com paleta determinística para ids `usr_*` (mapa numérico mantido para dados legados) |
+| 8 | Validação + relatório | **Concluída** | ver abaixo |
+
+## B. Correções críticas introduzidas nesta fase final
+
+1. **Migração W5 (`20261226_w5_capa_investigation_history.sql`)** — as duas funções de trigger não tinham `LANGUAGE plpgsql`; em PostgreSQL o default é `sql` e **funções SQL não podem retornar TRIGGER** → o script abortava a meio (evidência na BD real: colunas W5 presentes, mas GRANTs de `fims_capa_history` ausentes e triggers não criados). Corrigido com `LANGUAGE plpgsql` e políticas idempotentes (bloco DO + `pg_policies`). **O script corrigido é totalmente re-executável** para convergir a aplicação parcial.
+2. **Rede de segurança de escalonamento** — o cliente escrevia só em `fims_logs` (auditoria); o INSERT em `fims_escalation_log` é revogado por desenho (server-only) → quando o pg_cron não corre, ninguém recebia notificação. Agora o cliente envia pela mesma via RPC com a mesma dedupe_key do servidor.
+3. **Aplicação parcial W5 detetada por sondagem REST** (`problem_statement` OK; `fims_capa_history` → 42501 permission denied) — sem writes de teste em produção; correção por script idempotente entregue ao utilizador.
+
+## C. Verificação (Fase 8)
+
+| Verificação | Comando | Resultado |
+|---|---|---|
+| Lint | `bun run lint` (oxlint) | **0 erros** (255 warnings pré-existentes) |
+| Build de produção | `bun run build` (vite) | **OK** |
+| Testes unitários | `bun run test` | **68/68 pass** |
+| Sondagem BD (read-only REST) | OpenAPI/REST Supabase | W5 parcial aplicada; re-execução do script corrigido converge |
+| Navegação sem "Alertas" | build + grep | sem referências a `pages/Alerts`; `defectService`/`defectLogic`/`escalationService` intactos |
+| Sem `SEED_USERS` | grep em src/ + tests/ | limpo (só comentários históricos) |
+
+## D. Passo manual bloqueante (BD)
+
+Re-executar no SQL Editor do Supabase (produção + ambos os staging) o ficheiro corrigido
+`supabase/migrations/20261226_w5_capa_investigation_history.sql` — é idempotente: completa os triggers
+(`fims_capa_history_auto`, `fims_capa_verify_guard`), os GRANTs de `fims_capa_history`, o backfill do
+histórico e o `fims_capa_mark_overdue` alargado, sem tocar nos dados existentes.
+
+## E. Riscos/limitações conhecidos
+
+- `INSPECTOR_COLORS` mantém chaves numéricas legadas (inspecções antigas); ids `usr_*` usam paleta determinística em Schedule.jsx.
+- Fallback offline do arranque: sem localStorage e sem rede, a app arranca com listas vazias (comportamento correto de produção; antes gerava 60 inspecções fictícias).
+- 255 warnings de lint pré-existentes (tech debt, fora do âmbito W4).

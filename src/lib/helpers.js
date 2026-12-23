@@ -1,7 +1,7 @@
 // /src/lib/helpers.js
-import { SEED_LOCATIONS } from "../data/constants.js";
-import { getTemplate } from "../data/clientTemplates.js";
-
+// FASE 7: genSeedInspections removido — dados de demonstração (60 inspecções
+// aleatórias atribuídas a utilizadores seed) já não são gerados. Sem dados
+// locais, a app arranca vazia e popula a partir do Supabase.
 export function genId() { return Date.now() + Math.random().toString(36).slice(2); }
 
 // UPDATED LOGIC: Notes and 3 photos are ONLY mandatory if score is 1, 2, or 3.
@@ -66,136 +66,6 @@ export function generateAISummary(items, locationName) {
     });
   }
   return { summary, recommendations };
-}
-
-export function genSeedInspections() {
-  const inspections = [];
-  const statuses = ["submitted", "reviewed", "closed"];
-  const locations = SEED_LOCATIONS;
-  const inspectors = [
-    { id: 4, name: "João Tembe" },
-    { id: 5, name: "Maria Nhantumbo" },
-    { id: 6, name: "Carlos Mondlane" },
-    { id: 7, name: "Rita Macuácua" }
-  ];
-
-  for (let i = 0; i < 60; i++) {
-    const loc = locations[Math.floor(Math.random() * locations.length)];
-    const insp = inspectors[Math.floor(Math.random() * inspectors.length)];
-    const daysAgo = Math.floor(Math.random() * 180);
-    const date = new Date(); 
-    date.setDate(date.getDate() - daysAgo);
-    
-    // CORRIGIDO: Usar getTemplate diretamente
-    const template = getTemplate(loc.name);
-    const templateSections = template.sections || [];
-    
-    const items = templateSections.flatMap(s => 
-      (s.items || []).map(item => ({
-        ...item, 
-        section_id: s.id,
-        score: Math.floor(Math.random() * 3) + 3, 
-        comment: "Tudo conforme os padrões exigidos.", 
-        photos: []
-      }))
-    );
-    const sections = templateSections.map(s => ({ 
-      id: s.id, 
-      observation: "Operação padrão executada.", 
-      photos: [] 
-    }));
-    
-    const pct = calcScore(items);
-    
-    inspections.push({
-      id: genId() + i,
-      location_id: loc.id, 
-      location_name: loc.name,
-      inspector_id: insp.id, 
-      inspector_name: insp.name,
-      supervisor_id: 3, 
-      supervisor_name: "Ana Sitoe",
-      status: statuses[i % statuses.length],
-      score_pct: pct,
-      date: date.toISOString().split("T")[0],
-      items, 
-      sections,
-      notes: "Inspeção de rotina realizada sem problemas.",
-      alert_level: pct < 60 ? "critical" : pct < 75 ? "warning" : "ok",
-      type: "inspection", 
-      accepted: true
-    });
-  }
-
-  // CORRIGIDO: Usar getTemplate diretamente
-  const pendingLoc = locations.find(l => l.name === "Baker Hughes");
-  const pendingTemplate = getTemplate(pendingLoc?.name || "Baker Hughes");
-  const pending = {
-    id: "pending-1", 
-    location_id: 1, 
-    location_name: "Baker Hughes",
-    inspector_id: 4, 
-    inspector_name: "João Tembe",
-    supervisor_id: 3, 
-    supervisor_name: "Ana Sitoe",
-    status: "pending", 
-    score_pct: null, 
-    date: new Date().toISOString().split("T")[0],
-    items: (pendingTemplate.sections || []).flatMap(s => 
-      (s.items || []).map(item => ({ 
-        ...item, 
-        section_id: s.id, 
-        score: null, 
-        comment: "", 
-        photos: [] 
-      }))
-    ),
-    sections: (pendingTemplate.sections || []).map(s => ({ 
-      id: s.id, 
-      observation: "", 
-      photos: [] 
-    })),
-    notes: "", 
-    alert_level: "ok", 
-    type: "inspection", 
-    accepted: true
-  };
-  
-  // CORRIGIDO: Usar getTemplate diretamente
-  const inprogLoc = locations.find(l => l.name === "FCDO");
-  const inprogTemplate = getTemplate(inprogLoc?.name || "FCDO");
-  const inprog = {
-    id: "inprog-1", 
-    location_id: 14, 
-    location_name: "FCDO",
-    inspector_id: 5, 
-    inspector_name: "Maria Nhantumbo",
-    supervisor_id: 3, 
-    supervisor_name: "Ana Sitoe",
-    status: "in_progress", 
-    score_pct: null, 
-    date: new Date().toISOString().split("T")[0],
-    items: (inprogTemplate.sections || []).flatMap(s => 
-      (s.items || []).map(item => ({ 
-        ...item, 
-        section_id: s.id, 
-        score: null, 
-        comment: "", 
-        photos: [] 
-      }))
-    ),
-    sections: (inprogTemplate.sections || []).map(s => ({ 
-      id: s.id, 
-      observation: "", 
-      photos: [] 
-    })),
-    notes: "", 
-    alert_level: "ok", 
-    type: "inspection", 
-    accepted: true
-  };
-  
-  return [pending, inprog, ...inspections];
 }
 
 export const SLA_TARGET = 85;

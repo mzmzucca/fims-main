@@ -1,15 +1,10 @@
 // /src/data/constants.js
 import { templateService } from '../services/templateService.js';
 export const ROLES = { ADMIN: "admin", CEO: "ceo", SUPERVISOR: "supervisor", INSPECTOR: "inspector" };
-export const SEED_USERS = [
-  { id: 1, name: "Sistema Admin", email: "admin@fims.co.mz", role: ROLES.ADMIN, active: true, avatar: "SA" },
-  { id: 2, name: "Carlos Machava", email: "ceo@fims.co.mz", role: ROLES.CEO, active: true, avatar: "CM" },
-  { id: 3, name: "Ana Sitoe", email: "supervisor@fims.co.mz", role: ROLES.SUPERVISOR, active: true, avatar: "AS" },
-  { id: 4, name: "João Tembe", email: "inspector1@fims.co.mz", role: ROLES.INSPECTOR, active: true, avatar: "JT" },
-  { id: 5, name: "Maria Nhantumbo", email: "inspector2@fims.co.mz", role: ROLES.INSPECTOR, active: true, avatar: "MN" },
-  { id: 6, name: "Carlos Mondlane", email: "inspector3@fims.co.mz", role: ROLES.INSPECTOR, active: true, avatar: "CM" },
-  { id: 7, name: "Rita Macuácua", email: "inspector4@fims.co.mz", role: ROLES.INSPECTOR, active: true, avatar: "RM" },
-];
+// FASE 7: SEED_USERS removido — todos os utilizadores vêm de fims_users
+// (dataService.fetchUsers / authService), com cache em localStorage.
+// INSPECTOR_COLORS mantém-se para inspecções legadas com ids numéricos;
+// ids novos ('usr_*') recebem cor da paleta via fallback em Schedule.jsx.
 export const INSPECTOR_COLORS = {
   4: "#378ADD",
   5: "#0F6E56",

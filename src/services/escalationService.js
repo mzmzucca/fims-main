@@ -1,21 +1,31 @@
 import { supabase } from '../lib/supabase';
 import { logService } from './logService';
-import { ROLES, SEED_USERS } from '../data/constants';
+import { notificationService } from './notificationService';
+import { ROLES } from '../data/constants';
 
 // ============================================================================
 // FASE 4 — ESCALONAMENTO COM LIFECYCLE
-// O servidor (pg_cron fims_escalate_overdue_defects) já escala defeitos
-// vencidos com dedupe atómico 'esc:{defect_id}:{stage}' e freio de 24h.
-// O cliente AGORA consulta fims_escalation_log antes de notificar:
-//   • se o servidor escalou este defeito dentro do intervalo configurado,
-//     o cliente NÃO duplica (dedupe servidor/cliente);
-//   • o cliente actua como rede de segurança quando o cron não corre.
+// O servidor (pg_cron fims_escalate_overdue_defects → fims_escalate_one) já
+// escala defeitos vencidos: escreve fims_escalation_log com dedupe único
+// (defect_id, stage) e notifica via fims_notify / fims_send_message com
+// dedupe_key 'esc:{defect_id}:{stage}'.
+// O cliente actua como REDE DE SEGURANÇA quando o cron não corre:
+//   • consulta fims_escalation_log — se o servidor escalou este defeito
+//     dentro do intervalo configurado, o cliente NÃO duplica;
+//   • envia notificações reais pela mesma via (fims_notify) com a MESMA
+//     dedupe_key 'esc:{defect_id}:{level}' — o índice único
+//     uq_fims_notifications_dedupe garante que servidor e cliente nunca
+//     duplicam o mesmo evento (INSERT ... ON CONFLICT DO NOTHING);
+//   • mantém o registo em fims_logs (auditoria / Atividade).
 // Reconhecimento (lifecycle): acknowledge(defectId, level) suprime
-// re-notificações do cliente para esse nível (botão "Reconhecer" na página
-// de Notificações).
+// re-notificações do CLIENTE para esse nível (botão "Reconhecer" na página
+// de Notificações). A re-escalada do servidor (24h por stage) continua até
+// o defeito ser resolvido — por design.
+// FASE 7: os destinatários vêm SEMPRE da lista de utilizadores reais
+// (fims_users, passada por App.jsx) — já não há SEED_USERS.
 // ============================================================================
 export const escalationService = {
-  async checkAndEscalate() {
+  async checkAndEscalate(users = []) {
     const now = Date.now();
     let intervalHours = 48;
     try { const { settingsService } = await import('./settingsService'); const s = await settingsService.get(); if (s?.escalation_interval_hours) intervalHours = s.escalation_interval_hours; } catch (e) {}
@@ -23,6 +33,11 @@ export const escalationService = {
     let defects = [];
     try { const { data } = await supabase.from('fims_defects').select('*').eq('status', 'open'); defects = data || []; } catch (e) { return; }
     if (!defects.length) return;
+
+    // Destinatários: apenas utilizadores REAIS activos com papel de gestão
+    const notifyUsers = (users || []).filter(
+      (u) => u.active !== false && [ROLES.ADMIN, ROLES.CEO, ROLES.SUPERVISOR].includes(u.role)
+    );
 
     // FASE 4: última escalação do SERVIDOR por defeito (evita duplicar notificações)
     const serverLast = {};
@@ -40,7 +55,6 @@ export const escalationService = {
       });
     } catch (e) { /* tabela pode não existir — segue cliente */ }
 
-    const notifyUsers = SEED_USERS.filter(u => [ROLES.ADMIN, ROLES.CEO, ROLES.SUPERVISOR].includes(u.role));
     for (const defect of defects) {
       const createdTime = new Date(defect.opened_at || defect.created_at).getTime();
       const elapsed = now - createdTime;
@@ -64,8 +78,17 @@ export const escalationService = {
         2: `ESCALONAMENTO L2 (CRITICO): Defeito "${defect.item_label}" em ${defect.location_name} nao resolvido ha ${intervalHours * 2}h. SLA violado.`,
         3: `ESCALONAMENTO L3 (CLIENTE): Defeito "${defect.item_label}" em ${defect.location_name} nao resolvido ha ${intervalHours * 3}h. Gerar alerta para o cliente.`,
       };
+      // Notificações REAIS na página de Notificações — dedupe_key atómica
+      // (mesmo formato do servidor: 'esc:{defect_id}:{stage}'). O fims_notify
+      // RPC faz ON CONFLICT DO NOTHING → nunca duplica com o pg_cron.
+      if (notifyUsers.length > 0) {
+        await Promise.all(
+          notifyUsers.map((u) =>
+            notificationService.send(u.id, messages[level], 'defects', null, null, `esc:${defect.id}:${level}`)
+          )
+        );
+      }
       notifyUsers.forEach(u => logService.log({ id: u.id, name: u.name }, messages[level], 'escalation', `Defect: ${defect.id}, Level: ${level}`));
-      try { await supabase.from('fims_escalation_log').insert([{ id: `esc_${Date.now()}_${defect.id}`, defect_id: defect.id, level, message: messages[level], created_at: new Date().toISOString() }]); } catch (e) {}
       if (level >= 2 && !defect.escalated) { try { await supabase.from('fims_defects').update({ escalated: true, escalated_at: new Date().toISOString(), escalation_level: level }).eq('id', defect.id); } catch (e) {} }
       localStorage.setItem(notifKey, String(now));
     }

@@ -90,10 +90,19 @@ CREATE INDEX IF NOT EXISTS idx_fims_capa_history_capa
 
 ALTER TABLE public.fims_capa_history ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "capa_history_select_all" ON public.fims_capa_history
-  FOR SELECT USING (true);
-CREATE POLICY "capa_history_insert_all" ON public.fims_capa_history
-  FOR INSERT WITH CHECK (true);
+-- Políticas idempotentes (o script pode ser re-executado para reparar uma
+-- aplicação parcial — DROP IF EXISTS + CREATE dentro de um bloco DO).
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'fims_capa_history' AND policyname = 'capa_history_select_all') THEN
+    CREATE POLICY "capa_history_select_all" ON public.fims_capa_history
+      FOR SELECT USING (true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'fims_capa_history' AND policyname = 'capa_history_insert_all') THEN
+    CREATE POLICY "capa_history_insert_all" ON public.fims_capa_history
+      FOR INSERT WITH CHECK (true);
+  END IF;
+END $$;
 
 GRANT SELECT, INSERT ON public.fims_capa_history TO anon, authenticated;
 
@@ -101,7 +110,9 @@ GRANT SELECT, INSERT ON public.fims_capa_history TO anon, authenticated;
 -- O utilizador autentica no app; o actor fica registado quando disponível
 -- (fecho → closed_by, verificação → verified_by) e como 'system' caso contrário.
 CREATE OR REPLACE FUNCTION public.fims_capa_history_auto()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
 DECLARE
   v_actor_id   TEXT;
   v_actor_name TEXT;
@@ -129,7 +140,9 @@ CREATE TRIGGER trg_fims_capa_history_auto
 -- ─── 5) TRIGGER: verificador ≠ executor ──────────────────────────────────────
 -- O utilizador que fecha/verifica uma CAPA não pode ser o executor atribuído.
 CREATE OR REPLACE FUNCTION public.fims_capa_verify_guard()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
 BEGIN
   IF NEW.status = 'closed'
      AND OLD.status IS DISTINCT FROM 'closed'

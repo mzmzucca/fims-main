@@ -10,7 +10,6 @@ import InspectionsList from "./pages/InspectionsList";
 import InspectionDetail from "./pages/InspectionDetail";
 import MonthlyReport from "./pages/MonthlyReport";
 import ReportCenter from "./pages/ReportCenter";
-import Alerts from "./pages/Alerts";
 import Defects from "./pages/Defects";
 import Schedule from "./pages/Schedule";
 import LiveMap from "./pages/LiveMap";
@@ -22,8 +21,8 @@ import ScheduleModal from "./components/ScheduleModal";
 import RescheduleModal from "./components/RescheduleModal";
 import BulkScheduleModal from "./components/BulkScheduleModal";
 import { UsersPage, LocationsPage, ReportsPage, TemplatesPage, AuditPage, ActivityReport, SettingsPage } from "./pages/Management";
-import { SEED_USERS, SEED_LOCATIONS, ROLES } from "./data/constants";
-import { genSeedInspections, genId } from "./lib/helpers";
+import { SEED_LOCATIONS, ROLES } from "./data/constants";
+import { genId } from "./lib/helpers";
 import { exportToICS } from "./lib/icsExporter";
 import { LangProvider } from "./context/LangContext";
 import { CommsProvider, useComms } from "./context/CommsContext";
@@ -274,7 +273,7 @@ function AppContent() {
           dataStore.get("fims_locations_migration_version"),
         ]);
 
-        setInspections(savedInspections || genSeedInspections());
+        setInspections(savedInspections || []);
 
         // CLIENTES (W4): o Supabase é a fonte de verdade. A lista oficial do Excel
         // sincroniza de forma PROTEGIDA: insere clientes em falta e actualiza
@@ -309,7 +308,7 @@ function AppContent() {
         }
         setLocations(loadedLocations);
         
-        let loadedUsers = savedUsers || SEED_USERS;
+        let loadedUsers = savedUsers || [];
         try {
           const { dataService } = await import('./services/dataService');
           const result = await dataService.fetchUsers();
@@ -344,7 +343,7 @@ function AppContent() {
             } else {
               setCurrentUser(user);
             }
-            if (savedPage && savedPage !== "login") setPage(savedPage);
+            if (savedPage && savedPage !== "login") setPage(savedPage === "alerts" ? "defects" : savedPage);
           } catch (e) { localStorage.removeItem(STORAGE_KEYS.CURRENT_USER); }
         }
         if (savedEditing) try { setEditingInspection(JSON.parse(savedEditing)); } catch (e) {}
@@ -352,8 +351,8 @@ function AppContent() {
         
       } catch (err) {
         console.error("Error loading data:", err);
-        setInspections(genSeedInspections());
-        setUsers(SEED_USERS);
+        setInspections([]);
+        setUsers([]);
         setLocations(SEED_LOCATIONS);
       } finally {
         setIsInitialized(true);
@@ -512,13 +511,13 @@ function AppContent() {
         const { escalationService } = await import('./services/escalationService');
         await reminderService.checkAndRemind(inspections, users, currentUser);
         await reminderService.checkDailySummary(inspections, currentUser);
-        await escalationService.checkAndEscalate();
+        await escalationService.checkAndEscalate(users);
       } catch (e) { console.warn('[checks]', e); }
     };
     runChecks();
     const interval = setInterval(runChecks, 300000);
     return () => clearInterval(interval);
-  }, [currentUser, inspections]);
+  }, [currentUser, inspections, users]);
 
   // --- SALVAR DADOS LEVES NO localStorage ---
   useEffect(() => { if (currentUser && page) localStorage.setItem(STORAGE_KEYS.CURRENT_PAGE, page); }, [page, currentUser]);
@@ -572,11 +571,10 @@ function AppContent() {
   }, [isInitialized, currentUser?.id]);
 
   // --- FUNÇÕES ---
-  const alertCount = inspections.filter(i => i.alert_level === "critical" && i.score_pct !== null && !i.resolved).length;
   const notifCount = notifications.filter(n => currentUser && String(n.userId) === String(currentUser.id) && !n.read).length;
   
   const topBarTitles = {
-    dashboard: "Dashboard", inspections: "Inspeções", alerts: "Alertas", reports: "Relatórios",
+    dashboard: "Dashboard", inspections: "Inspeções", reports: "Relatórios",
     users: "Utilizadores", locations: "Localizações", templates: "Templates", audit: "Auditoria", 
     settings: "Configurações", monthly_report: "Relatório Mensal", schedule: "Operations Calendar", 
     field_map: "Mapa de Campo", team: "Equipa (KPIs)", messages: "Mensagens", report_center: "Centro de Relatórios",
@@ -1180,7 +1178,6 @@ function AppContent() {
         currentUser={currentUser} 
         activePage={page} 
         onNavigate={handleNavigate} 
-        alertCount={alertCount} 
         notifCount={notifCount} 
         capaCount={capaCount}
         isOpen={sidebarOpen} 
@@ -1255,8 +1252,6 @@ function AppContent() {
             <ReportCenter inspections={accessibleInspections} locations={locations} users={users} />
           ) : page === "messages" ? (
             <Messages users={users} currentUser={currentUser} />
-          ) : page === "alerts" ? (
-            <Alerts inspections={accessibleInspections} onView={handleViewInspection} onUpdate={handleUpdateInspection} />
           ) : page === "defects" ? (
             <Defects currentUser={currentUser} users={users} />
           ) : page === "schedule" ? (

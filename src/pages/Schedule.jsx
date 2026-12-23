@@ -3,6 +3,18 @@ import { Icon } from "../lib/icons";
 import { INSPECTOR_COLORS, PRIORITY_LEVELS } from "../data/constants";
 import { startOfWeek } from "../lib/icsExporter";
 
+// FASE 7: paleta estável para ids não numéricos ('usr_*') — os ids legados
+// continuam a usar INSPECTOR_COLORS. Cor determinística por id (hash simples).
+const INSPECTOR_PALETTE = ["#378ADD", "#0F6E56", "#534AB7", "#BA7517", "#A32D2D", "#3B6D11", "#7C3AED"];
+function inspectorColor(id) {
+  if (id == null) return "#888";
+  if (INSPECTOR_COLORS[id]) return INSPECTOR_COLORS[id];
+  let h = 0;
+  const s = String(id);
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return INSPECTOR_PALETTE[h % INSPECTOR_PALETTE.length];
+}
+
 export default function Schedule({ inspections, users, onUpdate, onOpenModal, onReschedule, onBulkSchedule }) {
   const [view, setView] = useState("week");
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -60,7 +72,7 @@ export default function Schedule({ inspections, users, onUpdate, onOpenModal, on
   const unassignedTasks = inspections.filter(i => !i.inspector_id && i.type !== "leave");
 
   const renderTaskCard = (task) => {
-    const inspColor = task.inspector_id ? INSPECTOR_COLORS[task.inspector_id] : "#888";
+    const inspColor = task.inspector_id ? inspectorColor(task.inspector_id) : "#888";
     const prioColor = PRIORITY_LEVELS[task.priority]?.color || PRIORITY_LEVELS.normal.color;
     
     return (

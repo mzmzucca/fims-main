@@ -8,7 +8,7 @@ export const LangProvider = ({ children }) => {
   
   const t = {
     pt: {
-      dashboard: "Dashboard", inspections: "Inspeções", alerts: "Alertas", reports: "Relatórios",
+      dashboard: "Dashboard", inspections: "Inspeções", reports: "Relatórios",
       monthly_report: "Relatório Mensal", users: "Utilizadores", locations: "Localizações",
       templates: "Templates", audit: "Auditoria", settings: "Configurações",
       welcome: "Bem-vindo", quick_start: "Início Rápido", new_inspection: "Nova Inspeção",
@@ -17,7 +17,7 @@ export const LangProvider = ({ children }) => {
       start: "Iniciar", continue: "Continuar", resolve: "Resolver", resolved: "Resolvidos"
     },
     en: {
-      dashboard: "Dashboard", inspections: "Inspections", alerts: "Alerts", reports: "Reports",
+      dashboard: "Dashboard", inspections: "Inspections", reports: "Reports",
       monthly_report: "Monthly Report", users: "Users", locations: "Locations",
       templates: "Templates", audit: "Audit Log", settings: "Settings",
       welcome: "Welcome", quick_start: "Quick start", new_inspection: "New Inspection",
