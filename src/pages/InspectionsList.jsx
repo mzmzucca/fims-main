@@ -4,6 +4,13 @@ import { Icon } from "../lib/icons";
 import ScoreRing from "../components/ScoreRing";
 import StatusBadge from "../components/StatusBadge";
 import { ROLES } from "../data/constants";
+import { scoreLabel } from "../lib/helpers";
+
+// Mês corrente no fuso local (YYYY-MM) — evita desvio UTC perto da virada do mês
+const getCurrentMonth = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+};
 
 export default function InspectionsList({ 
   inspections, 
@@ -15,6 +22,9 @@ export default function InspectionsList({
   const [filterStatus, setFilterStatus] = useState("all");
   const [search, setSearch] = useState("");
   const [deleteModal, setDeleteModal] = useState(null); // { id, location_name }
+  // FASE 3: filtro por mês/ano — por defeito, o mês corrente; "all" = todos os períodos
+  const [filterMonth, setFilterMonth] = useState(getCurrentMonth);
+  const currentMonth = getCurrentMonth();
 
   // Verificar se o usuário pode excluir (Admin ou CEO)
   const canDelete = currentUser && [ROLES.ADMIN, ROLES.CEO].includes(currentUser.role);
@@ -35,8 +45,42 @@ export default function InspectionsList({
   }
   // ============================================================
 
+  // ============================================================
+  // FASE 3: FILTRO DE PERÍODO (MÊS/ANO) + RESUMO MENSAL
+  // ============================================================
+  const isAllPeriods = filterMonth === "all";
+  const monthLabel = isAllPeriods
+    ? "Todos os períodos"
+    : new Date(filterMonth + "-01").toLocaleDateString("pt-PT", { month: "long", year: "numeric" });
+
+  const periodFiltered = accessibleInspections.filter(i =>
+    isAllPeriods ? true : (typeof i.date === "string" && i.date.startsWith(filterMonth))
+  );
+
+  const shiftMonth = (delta) => {
+    if (isAllPeriods) return;
+    const [y, m] = filterMonth.split("-").map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    setFilterMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+  };
+
+  const toggleAllPeriods = () => {
+    setFilterMonth(isAllPeriods ? currentMonth : "all");
+  };
+
+  // Resumo do período selecionado (soma mensal)
+  const scoredInPeriod = periodFiltered.filter(i => i.score_pct !== null && i.score_pct !== undefined);
+  const avgScore = scoredInPeriod.length
+    ? Math.round(scoredInPeriod.reduce((s, i) => s + i.score_pct, 0) / scoredInPeriod.length)
+    : null;
+  const completedCount = periodFiltered.filter(i => ["submitted", "reviewed", "closed"].includes(i.status)).length;
+  const inProgressCount = periodFiltered.filter(i => ["pending_acceptance", "in_progress"].includes(i.status)).length;
+  const criticalCount = periodFiltered.filter(i => i.alert_level === "critical").length;
+  const periodLocations = new Set(periodFiltered.map(i => i.location_id).filter(Boolean)).size;
+  // ============================================================
+
   // Filtrar inspeções
-  let filtered = accessibleInspections;
+  let filtered = periodFiltered;
   
   if (filterStatus !== "all") {
     filtered = filtered.filter(i => i.status === filterStatus);
@@ -101,7 +145,7 @@ export default function InspectionsList({
         <div>
           <div className="page-title">📋 Inspeções</div>
           <div className="page-sub">
-            {filtered.length} de {accessibleInspections.length} inspeções
+            {filtered.length} de {periodFiltered.length} inspeções · {monthLabel}
           </div>
         </div>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
@@ -143,6 +187,89 @@ export default function InspectionsList({
         </div>
       </div>
 
+      {/* FASE 3: Navegador de período */}
+      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={() => shiftMonth(-1)}
+            disabled={isAllPeriods}
+            title="Mês anterior"
+            style={{ padding: "4px 10px", opacity: isAllPeriods ? 0.4 : 1 }}
+          >
+            ‹
+          </button>
+          <div
+            style={{
+              fontWeight: 600,
+              fontSize: 14,
+              color: "#1E2A3A",
+              background: isAllPeriods ? "#F3F4F6" : "#F8F7F4",
+              border: "1px solid #E5E7EB",
+              borderRadius: 6,
+              padding: "5px 14px",
+              minWidth: 140,
+              textAlign: "center",
+              textTransform: "capitalize"
+            }}
+          >
+            {monthLabel}
+          </div>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={() => shiftMonth(1)}
+            disabled={isAllPeriods}
+            title="Mês seguinte"
+            style={{ padding: "4px 10px", opacity: isAllPeriods ? 0.4 : 1 }}
+          >
+            ›
+          </button>
+        </div>
+        <button
+          className={isAllPeriods ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm"}
+          onClick={toggleAllPeriods}
+        >
+          {isAllPeriods ? "Voltar ao mês atual" : "Todos os períodos"}
+        </button>
+        {!isAllPeriods && filterMonth !== currentMonth && (
+          <button className="btn btn-secondary btn-sm" onClick={() => setFilterMonth(currentMonth)}>
+            Mês atual
+          </button>
+        )}
+      </div>
+
+      {/* FASE 3: Resumo do período */}
+      <div className="metric-grid">
+        <div className="metric-card">
+          <div className="metric-label">Inspeções no período</div>
+          <div className="metric-value">{periodFiltered.length}</div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Concluídas</div>
+          <div className="metric-value" style={{ color: "#0F6E56" }}>{completedCount}</div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Em curso</div>
+          <div className="metric-value" style={{ color: "#BA7517" }}>{inProgressCount}</div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Score médio</div>
+          <div className="metric-value" style={{ color: avgScore === null ? "#888" : scoreLabel(avgScore).color }}>
+            {avgScore === null ? "—" : `${avgScore}%`}
+          </div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Críticas</div>
+          <div className="metric-value" style={{ color: criticalCount > 0 ? "#A32D2D" : "#888" }}>
+            {criticalCount}
+          </div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Clientes atendidos</div>
+          <div className="metric-value">{periodLocations}</div>
+        </div>
+      </div>
+
       {/* Tabela */}
       <div className="table-wrap" style={{ overflowX: "auto" }}>
         <table style={{ width: "100%", minWidth: "800px" }}>
@@ -163,12 +290,23 @@ export default function InspectionsList({
                 <td colSpan="7" style={{ textAlign: "center", padding: "40px", color: "#888" }}>
                   {search || filterStatus !== "all" ? (
                     "Nenhuma inspeção encontrada com os filtros aplicados."
-                  ) : (
+                  ) : isAllPeriods ? (
                     <>
                       <Icon name="clipboard" size={24} style={{ opacity: 0.3, marginBottom: 8 }} />
                       <div>Nenhuma inspeção realizada ainda.</div>
                       <button className="btn btn-primary btn-sm" onClick={onCreate} style={{ marginTop: 12 }}>
                         <Icon name="plus" size={13} /> Criar primeira inspeção
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <Icon name="clipboard" size={24} style={{ opacity: 0.3, marginBottom: 8 }} />
+                      <div>Nenhuma inspeção em {monthLabel}.</div>
+                      <div style={{ fontSize: 12, marginTop: 4 }}>
+                        Navegue para outro período ou crie uma nova inspeção.
+                      </div>
+                      <button className="btn btn-primary btn-sm" onClick={onCreate} style={{ marginTop: 12 }}>
+                        <Icon name="plus" size={13} /> Nova Inspeção
                       </button>
                     </>
                   )}
@@ -511,7 +649,7 @@ export default function InspectionsList({
         
         .page-sub {
           font-size: 13px;
-          color: "#888",
+          color: #888;
           margin-top: 2px;
         }
         
@@ -527,6 +665,10 @@ export default function InspectionsList({
           .page-header input,
           .page-header select {
             width: 100%;
+          }
+          
+          .metric-grid {
+            grid-template-columns: repeat(2, 1fr);
           }
         }
       `}</style>

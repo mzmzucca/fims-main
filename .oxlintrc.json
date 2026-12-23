@@ -8,10 +8,6 @@
     "react/self-closing-comp": "warn",
     "no-unused-vars": "warn",
     "no-console": ["warn", { "allow": ["warn", "error"] }],
-    "no-undef": "error",
-    "import/order": ["warn", {
-      "groups": ["builtin", "external", "internal", "parent", "sibling", "index"],
-      "newlines-between": "never"
-    }]
+    "no-undef": "error"
   }
 }
