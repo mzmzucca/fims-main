@@ -3,6 +3,8 @@ import { useState } from "react";
 import { Icon } from "../lib/icons";
 import { useComms } from "../context/CommsContext";
 import { ROLES } from "../data/constants";
+import { escalationService } from "../services/escalationService";
+import { showToast } from "../lib/toast";
 
 const NOTIF_TYPES = {
   inspection: { icon: "clipboard", emoji: "📋", label: "Inspeção", color: "#378ADD" },
@@ -40,13 +42,50 @@ function timeAgo(timestamp) {
   return then.toLocaleDateString("pt-PT");
 }
 
+// FASE 4: filtro de datas — Hoje / 7 dias / 30 dias / Personalizado
+function matchesPeriod(notif, period, customFrom, customTo) {
+  if (period === "all") return true;
+  const ts = new Date(notif.timestamp || notif.created_at || 0);
+  if (Number.isNaN(ts.getTime())) return period === "all";
+  if (period === "today") return ts.toDateString() === new Date().toDateString();
+  if (period === "7d") return (Date.now() - ts.getTime()) <= 7 * 86400000;
+  if (period === "30d") return (Date.now() - ts.getTime()) <= 30 * 86400000;
+  if (period === "custom") {
+    if (customFrom && ts < new Date(customFrom + "T00:00:00")) return false;
+    if (customTo && ts > new Date(customTo + "T23:59:59.999")) return false;
+    return true;
+  }
+  return true;
+}
+
+// FASE 4: extrair defeito+nível de notificações de escalonamento (dedupe_key 'esc:{id}:{nível}')
+function parseEscalation(notif) {
+  const m = String(notif.dedupeKey || "").match(/^esc:(.+):(\d+)$/);
+  return m ? { defectId: m[1], level: parseInt(m[2], 10) } : null;
+}
+
 export default function Notifications({ currentUser, onNavigate, inspections, onStartInspection, onAcceptTask, onDeclineTask }) {
   const { notifications, markNotificationRead, markAllRead } = useComms();
   const [filter, setFilter] = useState("all"); // all, unread, inspection, alert, message, schedule, review
   const [actionNotif, setActionNotif] = useState(null);
+  // FASE 4: período de datas (por defeito, últimos 30 dias)
+  const [period, setPeriod] = useState("30d");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
 
+  // FASE 4: rede de segurança de dedupe por dedupe_key (o merge no CommsContext
+  // também deduplica — aqui garantimos uma única entrada por evento na lista)
+  const seenKeys = new Set();
   const myNotifs = notifications
     .filter(n => String(n.userId) === String(currentUser?.id))
+    .filter(n => {
+      if (!n.dedupeKey) return true;
+      const k = String(n.dedupeKey);
+      if (seenKeys.has(k)) return false;
+      seenKeys.add(k);
+      return true;
+    })
+    .filter(n => matchesPeriod(n, period, customFrom, customTo))
     .sort((a, b) => new Date(b.timestamp || b.created_at) - new Date(a.timestamp || a.created_at));
 
   const unreadCount = myNotifs.filter(n => !n.read).length;
@@ -134,6 +173,17 @@ export default function Notifications({ currentUser, onNavigate, inspections, on
     setActionNotif(null);
   };
 
+  // Reconhecer escalonamento (Fase 4 — lifecycle: notificado → reconhecido)
+  const handleAcknowledge = (notif, esc) => {
+    try {
+      escalationService.acknowledge(esc.defectId, esc.level);
+      markNotificationRead(notif.id);
+      showToast("Escalonamento reconhecido.", "success");
+    } catch (e) {
+      showToast("Não foi possível reconhecer.", "error");
+    }
+  };
+
   const filterTabs = [
     { id: "all", label: "Todas" },
     { id: "unread", label: `Não lidas (${unreadCount})` },
@@ -149,7 +199,9 @@ export default function Notifications({ currentUser, onNavigate, inspections, on
       <div className="page-header">
         <div>
           <div className="page-title">Notificações</div>
-          <div className="page-sub">{unreadCount > 0 ? `${unreadCount} não lidas` : 'Todas as notificações lidas'}</div>
+          <div className="page-sub">
+            {filtered.length} de {myNotifs.length} notificações · {unreadCount > 0 ? `${unreadCount} não lidas` : "tudo lido"}
+          </div>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {unreadCount > 0 && (
@@ -160,7 +212,56 @@ export default function Notifications({ currentUser, onNavigate, inspections, on
         </div>
       </div>
 
-      {/* Filtros */}
+      {/* FASE 4: Filtro de período */}
+      <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap", alignItems: "center" }}>
+        <span style={{ fontSize: 11, fontWeight: 600, color: "#888", textTransform: "uppercase", letterSpacing: 0.5, marginRight: 4 }}>
+          <Icon name="filter" size={11} /> Período:
+        </span>
+        {[
+          { id: "today", label: "Hoje" },
+          { id: "7d", label: "7 dias" },
+          { id: "30d", label: "30 dias" },
+          { id: "custom", label: "Personalizado" },
+          { id: "all", label: "Todas" },
+        ].map(p => (
+          <button
+            key={p.id}
+            onClick={() => setPeriod(p.id)}
+            style={{
+              padding: "5px 12px",
+              borderRadius: 20,
+              fontSize: 12,
+              fontWeight: period === p.id ? 600 : 400,
+              border: `1px solid ${period === p.id ? "#1E2A3A" : "#ddd"}`,
+              background: period === p.id ? "#1E2A3A" : "#fff",
+              color: period === p.id ? "#fff" : "#555",
+              cursor: "pointer",
+              transition: "all 0.2s"
+            }}
+          >
+            {p.label}
+          </button>
+        ))}
+        {period === "custom" && (
+          <div style={{ display: "flex", gap: 6, alignItems: "center", marginLeft: 6 }}>
+            <input
+              type="date"
+              value={customFrom}
+              onChange={(e) => setCustomFrom(e.target.value)}
+              style={{ padding: "5px 8px", border: "1px solid #ddd", borderRadius: 6, fontSize: 12 }}
+            />
+            <span style={{ fontSize: 12, color: "#888" }}>até</span>
+            <input
+              type="date"
+              value={customTo}
+              onChange={(e) => setCustomTo(e.target.value)}
+              style={{ padding: "5px 8px", border: "1px solid #ddd", borderRadius: 6, fontSize: 12 }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Filtros por tipo */}
       <div style={{ display: "flex", gap: 6, marginBottom: 16, flexWrap: "wrap" }}>
         {filterTabs.map(tab => (
           <button
@@ -187,7 +288,10 @@ export default function Notifications({ currentUser, onNavigate, inspections, on
       {filtered.length === 0 && (
         <div className="card" style={{ textAlign: "center", padding: 40, color: "#888" }}>
           <Icon name="bell" size={32} style={{ marginBottom: 12, opacity: 0.3 }} />
-          <div style={{ fontSize: 14 }}>Sem notificações{filter !== "all" ? " neste filtro" : ""}.</div>
+          <div style={{ fontSize: 14 }}>
+            Sem notificações{filter !== "all" ? " neste filtro" : ""}
+            {period === "today" ? " hoje" : period === "7d" ? " nos últimos 7 dias" : period === "30d" ? " nos últimos 30 dias" : period === "custom" ? " no período selecionado" : ""}.
+          </div>
         </div>
       )}
 
@@ -283,6 +387,23 @@ export default function Notifications({ currentUser, onNavigate, inspections, on
                       </span>
                     </div>
                   )}
+
+                  {/* FASE 4: Reconhecer escalonamento (lifecycle) */}
+                  {(() => {
+                    const esc = parseEscalation(n);
+                    if (!esc || n.read) return null;
+                    return (
+                      <div style={{ flexShrink: 0 }}>
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          style={{ fontSize: 10, padding: "3px 8px" }}
+                          onClick={(e) => { e.stopPropagation(); handleAcknowledge(n, esc); }}
+                        >
+                          Reconhecer
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}

@@ -12,6 +12,7 @@ import { ROLES } from "../data/constants";
 import { capaService, CAPA_STATUS, CAPA_STATUS_LABELS } from "../services/capaService";
 import { showToast } from "../lib/toast";
 import PromptModal from "../components/PromptModal";
+import CapaDetail from "../components/CapaDetail";
 
 // Single state object — all updates batched into one setState call
 // to prevent rapid re-renders that cause "removeChild" DOM errors.
@@ -19,7 +20,7 @@ const initialState = {
   capas: [],
   loading: true,
   error: null,
-  summary: { open: 0, in_progress: 0, overdue: 0, closed: 0, cancelled: 0, open_or_overdue: 0, total: 0 },
+  summary: { open: 0, under_investigation: 0, action_required: 0, in_progress: 0, pending_verification: 0, overdue: 0, closed: 0, cancelled: 0, open_or_overdue: 0, total: 0 },
 };
 
 export default function CapaManagement({ currentUser, users }) {
@@ -27,6 +28,8 @@ export default function CapaManagement({ currentUser, users }) {
   const [filterStatus, setFilterStatus] = useState("open_or_overdue");
   const [filterInspector, setFilterInspector] = useState("");
   const [modal, setModal] = useState(null);
+  // FASE 5: modal de detalhe (investigação / evidências / linha do tempo)
+  const [detail, setDetail] = useState(null);
 
   // Refs to avoid stale closures and prevent updates after unmount
   const mountedRef = useRef(true);
@@ -78,8 +81,10 @@ export default function CapaManagement({ currentUser, users }) {
         list = list.filter(
           (c) =>
             c.status === CAPA_STATUS.OPEN ||
-            c.status === CAPA_STATUS.OVERDUE ||
-            c.status === CAPA_STATUS.IN_PROGRESS
+            c.status === CAPA_STATUS.UNDER_INVESTIGATION ||
+            c.status === CAPA_STATUS.ACTION_REQUIRED ||
+            c.status === CAPA_STATUS.IN_PROGRESS ||
+            c.status === CAPA_STATUS.OVERDUE
         );
       }
 
@@ -120,19 +125,7 @@ export default function CapaManagement({ currentUser, users }) {
     if (!capa) return;
 
     try {
-      if (type === "close") {
-        const res = await capaService.closeCapa(capa.id, {
-          closureNote: value,
-          closedBy: currentUser.id,
-          closedByName: currentUser.name,
-        });
-        if (res.success) {
-          showToast("CAPA fechada com sucesso.", "success");
-          addAuditLogSafe("CAPA Fechada", `Fechou a CAPA para ${capa.item_label} em ${capa.location_name}.`);
-        } else {
-          showToast("Erro ao fechar CAPA: " + (res.error || ""), "error");
-        }
-      } else if (type === "cancel") {
+      if (type === "cancel") {
         const res = await capaService.cancelCapa(capa.id, {
           reason: value,
           cancelledBy: currentUser.id,
@@ -140,16 +133,8 @@ export default function CapaManagement({ currentUser, users }) {
         if (res.success) {
           showToast("CAPA cancelada.", "success");
           addAuditLogSafe("CAPA Cancelada", `Cancelou a CAPA para ${capa.item_label} em ${capa.location_name}.`);
-        }
-      } else if (type === "evidence") {
-        const res = await capaService.addEvidence(
-          capa.id,
-          { evidenceNote: value, evidencePhotoPath: null },
-          currentUser
-        );
-        if (res.success) {
-          showToast("Evidência registada. CAPA marcada como em curso.", "success");
-          addAuditLogSafe("CAPA Em Curso", `Adicionou evidência à CAPA para ${capa.item_label} em ${capa.location_name}.`);
+        } else {
+          showToast("Erro ao cancelar CAPA: " + (res.error || ""), "error");
         }
       }
       fetchCapas(); // refresh
@@ -193,7 +178,10 @@ export default function CapaManagement({ currentUser, users }) {
   const summaryCards = [
     { key: "open_or_overdue", label: "Abertas + Atrasadas", count: state.summary.open_or_overdue || 0, color: "#EF9F27", icon: "alert" },
     { key: "open", label: "Abertas", count: state.summary.open || 0, color: "#BA7517", icon: "bell" },
+    { key: "under_investigation", label: "Em Investigação", count: state.summary.under_investigation || 0, color: "#7C3AED", icon: "search" },
+    { key: "action_required", label: "Ação Requerida", count: state.summary.action_required || 0, color: "#BA7517", icon: "alert" },
     { key: "in_progress", label: "Em Curso", count: state.summary.in_progress || 0, color: "#378ADD", icon: "edit" },
+    { key: "pending_verification", label: "Verif. Pendente", count: state.summary.pending_verification || 0, color: "#0F6E56", icon: "eye" },
     { key: "overdue", label: "Atrasadas", count: state.summary.overdue || 0, color: "#A32D2D", icon: "alert" },
     { key: "closed", label: "Fechadas", count: state.summary.closed || 0, color: "#0F6E56", icon: "check" },
     { key: "all", label: "Todas", count: state.summary.total || 0, color: "#6B7280", icon: "clipboard" },
@@ -272,28 +260,25 @@ export default function CapaManagement({ currentUser, users }) {
                     <span className={`badge ${statusLabel.cls}`}>{statusLabel.label}</span>
                   </td>
                   <td style={tdStyle}>
-                    <div style={{ display: "flex", gap: 4 }}>
-                      {(capa.status === CAPA_STATUS.OPEN || capa.status === CAPA_STATUS.OVERDUE) &&
-                      String(capa.assigned_to) === String(currentUser.id) ? (
-                        <button className="btn btn-secondary btn-sm" onClick={() => handleAction("evidence", capa)} title="Adicionar evidência">
-                          <Icon name="camera" size={12} /> Evidência
-                        </button>
-                      ) : null}
+                    <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                      <button className="btn btn-secondary btn-sm" onClick={() => setDetail(capa)} title="Abrir detalhe (investigação, evidências, linha do tempo)">
+                        <Icon name="eye" size={12} /> Detalhes
+                      </button>
                       {isSupervisorOrAbove &&
-                      [CAPA_STATUS.OPEN, CAPA_STATUS.IN_PROGRESS, CAPA_STATUS.OVERDUE].includes(capa.status) ? (
-                        <button className="btn btn-sm" onClick={() => handleAction("close", capa)} style={{ background: "#0F6E56", color: "#fff" }} title="Fechar CAPA">
+                      [CAPA_STATUS.OPEN, CAPA_STATUS.UNDER_INVESTIGATION, CAPA_STATUS.ACTION_REQUIRED, CAPA_STATUS.IN_PROGRESS, CAPA_STATUS.OVERDUE, CAPA_STATUS.PENDING_VERIFICATION].includes(capa.status) ? (
+                        <button className="btn btn-sm" onClick={() => setDetail(capa)} style={{ background: "#0F6E56", color: "#fff" }} title="Fechar CAPA (verificação — exige evidências ANTES/DEPOIS)">
                           <Icon name="check" size={12} /> Fechar
                         </button>
                       ) : null}
                       {currentUser.role === ROLES.ADMIN &&
-                      [CAPA_STATUS.OPEN, CAPA_STATUS.IN_PROGRESS, CAPA_STATUS.OVERDUE].includes(capa.status) ? (
+                      [CAPA_STATUS.OPEN, CAPA_STATUS.UNDER_INVESTIGATION, CAPA_STATUS.ACTION_REQUIRED, CAPA_STATUS.IN_PROGRESS, CAPA_STATUS.OVERDUE].includes(capa.status) ? (
                         <button className="btn btn-sm" onClick={() => handleAction("cancel", capa)} style={{ background: "#A32D2D", color: "#fff" }} title="Cancelar CAPA (falso positivo)">
                           <Icon name="x" size={12} />
                         </button>
                       ) : null}
                       {capa.status === CAPA_STATUS.CLOSED ? (
                         <span style={{ fontSize: 11, color: "#6B7280" }}>
-                          {capa.closed_by_name || "—"} • {formatDate(capa.closed_at)}
+                          {capa.verified_by_name || capa.closed_by_name || "—"} • {formatDate(capa.closed_at)}
                         </span>
                       ) : null}
                     </div>
@@ -339,7 +324,10 @@ export default function CapaManagement({ currentUser, users }) {
           <option value="open_or_overdue">Abertas + Atrasadas</option>
           <option value="all">Todas</option>
           <option value="open">Abertas</option>
+          <option value="under_investigation">Em Investigação</option>
+          <option value="action_required">Ação Requerida</option>
           <option value="in_progress">Em Curso</option>
+          <option value="pending_verification">Verificação Pendente</option>
           <option value="overdue">Atrasadas</option>
           <option value="closed">Fechadas</option>
           <option value="cancelled">Canceladas</option>
@@ -366,35 +354,29 @@ export default function CapaManagement({ currentUser, users }) {
         {content}
       </div>
 
-      {/* Modal */}
-      {modal ? (
+      {/* Modal — cancelamento (falso positivo) */}
+      {modal && modal.type === "cancel" ? (
         <PromptModal
-          title={
-            modal.type === "close" ? "Fechar CAPA" :
-            modal.type === "cancel" ? "Cancelar CAPA" :
-            "Adicionar Evidência"
-          }
-          message={
-            modal.type === "close"
-              ? `Vai fechar a CAPA para "${modal.capa.item_label}" em ${modal.capa.location_name}. Indique a nota de fecho:`
-              : modal.type === "cancel"
-              ? `Vai CANCELAR a CAPA para "${modal.capa.item_label}" em ${modal.capa.location_name}. Esta ação é para falsos positivos. Indique o motivo:`
-              : `Indique a evidência de correção para "${modal.capa.item_label}" em ${modal.capa.location_name}:`
-          }
-          placeholder={
-            modal.type === "close" ? "Ex: Defeito corrigido, verificado no local..." :
-            modal.type === "cancel" ? "Ex: Falso positivo, item foi mal avaliado..." :
-            "Ex: Defeito corrigido, fotos anexadas..."
-          }
-          confirmLabel={
-            modal.type === "close" ? "Fechar" :
-            modal.type === "cancel" ? "Cancelar CAPA" :
-            "Registar"
-          }
-          danger={modal.type === "cancel"}
+          title="Cancelar CAPA"
+          message={`Vai CANCELAR a CAPA para "${modal.capa.item_label}" em ${modal.capa.location_name}. Esta ação é para falsos positivos. Indique o motivo:`}
+          placeholder="Ex: Falso positivo, item foi mal avaliado..."
+          confirmLabel="Cancelar CAPA"
+          danger
           requireInput
           onConfirm={onModalConfirm}
           onCancel={() => setModal(null)}
+        />
+      ) : null}
+
+      {/* FASE 5: Detalhe da CAPA — investigação, evidências ANTES/DEPOIS, linha do tempo */}
+      {detail ? (
+        <CapaDetail
+          capa={detail}
+          currentUser={currentUser}
+          users={users}
+          isSupervisorOrAbove={isSupervisorOrAbove}
+          onClose={() => setDetail(null)}
+          onUpdated={fetchCapas}
         />
       ) : null}
     </div>

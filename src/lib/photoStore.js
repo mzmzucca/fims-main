@@ -127,5 +127,41 @@ export const photoStore = {
       console.error('[photoStore] Erro ao listar fotos:', error);
       return {};
     }
+  },
+
+  // ─── FASE 5: evidências de CAPA (ANTES/DEPOIS) ──────────────────
+  // Reutiliza o bucket inspection-photos e a compressão existente.
+  // Caminho: capa/{capaId}/{before|after}/{timestamp}.jpg
+  async uploadCapaEvidence(capaId, kind, file) {
+    try {
+      const compressedFile = await compressImage(file);
+      const kindNorm = kind === 'after' ? 'after' : 'before';
+      const fileName = `capa/${String(capaId)}/${kindNorm}/${Date.now()}.jpg`;
+
+      const { data, error } = await supabase.storage
+        .from(BUCKET_NAME)
+        .upload(fileName, compressedFile, { cacheControl: '3600', upsert: false });
+      if (error) throw error;
+
+      const { data: urlData } = supabase.storage
+        .from(BUCKET_NAME)
+        .getPublicUrl(fileName);
+
+      return { path: fileName, url: urlData?.publicUrl || null };
+    } catch (error) {
+      console.error('[photoStore] Erro no upload de evidência CAPA:', error);
+      throw error;
+    }
+  },
+
+  // URL pública a partir do path guardado na BD
+  urlFromPath(path) {
+    if (!path) return null;
+    try {
+      const { data } = supabase.storage.from(BUCKET_NAME).getPublicUrl(String(path));
+      return data?.publicUrl || null;
+    } catch (e) {
+      return null;
+    }
   }
 };

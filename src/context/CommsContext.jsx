@@ -149,16 +149,40 @@ export function CommsProvider({ children, currentUser }) {
 
   // ==========================================================================
   // MESCLAGEM DE NOTIFICAÇÕES (por id — determinístico)
+  // FASE 4: também deduplica por dedupe_key — o mesmo evento de negócio
+  // (ex.: escalonamento, lembrete) aparece UMA vez, mesmo que chegue com
+  // id local (fallback) e id do servidor em momentos diferentes.
   // ==========================================================================
   const mergeNotifications = useCallback((incoming) => {
     if (!incoming || !incoming.length) return;
     setNotifications(prev => {
       const byId = new Map(prev.map(n => [String(n.id), n]));
+      const byKey = new Map();
+      prev.forEach(n => { if (n.dedupeKey) byKey.set(String(n.dedupeKey), n); });
       let changed = false;
       incoming.forEach(n => {
+        const key = n.dedupeKey ? String(n.dedupeKey) : null;
+        // mesmo dedupe_key com id diferente → duplicata do MESMO evento: manter 1
+        if (key && byKey.has(key) && byKey.get(key).id !== n.id) {
+          const existing = byKey.get(key);
+          const merged = new Date(n.timestamp || 0) >= new Date(existing.timestamp || 0)
+            ? { ...n, read: existing.read || n.read }
+            : { ...existing, read: existing.read || n.read };
+          byId.delete(String(existing.id));
+          byId.delete(String(n.id));
+          byId.set(String(merged.id), merged);
+          byKey.set(key, merged);
+          changed = true;
+          return;
+        }
         const existing = byId.get(String(n.id));
-        if (!existing) { byId.set(String(n.id), n); changed = true; }
-        else if (existing.read !== n.read) { byId.set(String(n.id), { ...existing, read: n.read }); changed = true; }
+        if (!existing) { byId.set(String(n.id), n); if (key) byKey.set(key, n); changed = true; }
+        else if (existing.read !== n.read) {
+          const upd = { ...existing, read: existing.read || n.read };
+          byId.set(String(n.id), upd);
+          if (key) byKey.set(key, upd);
+          changed = true;
+        }
       });
       if (!changed) return prev;
       const merged = [...byId.values()]

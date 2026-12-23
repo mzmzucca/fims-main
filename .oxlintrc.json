@@ -1,5 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "env": { "browser": true, "node": true, "es2024": true },
   "plugins": ["react", "oxc", "import"],
   "rules": {
     "react/rules-of-hooks": "error",
