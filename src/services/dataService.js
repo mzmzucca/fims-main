@@ -1,6 +1,28 @@
 // src/services/dataService.js
 import { supabase } from '../lib/supabase';
 
+// Mapeia uma linha de fims_locations para o objecto de localização da app,
+// preservando os campos de lifecycle W4 (is_active, source, deleted_*, audit).
+function mapLocationRow(row) {
+  if (!row) return null;
+  const data = (row.data && typeof row.data === "object") ? row.data : {};
+  return {
+    ...data,
+    id: data.id != null ? data.id : row.id,
+    name: row.name || data.name || "",
+    address: row.address || data.address || "",
+    supervisor_id: row.supervisor_id != null ? row.supervisor_id : (data.supervisor_id != null ? data.supervisor_id : null),
+    is_active: row.is_active !== false,
+    source: row.source || "app",
+    deleted_at: row.deleted_at || null,
+    deleted_by: row.deleted_by || null,
+    deleted_by_name: row.deleted_by_name || null,
+    created_at: row.created_at || null,
+    created_by_name: row.created_by_name || null,
+    updated_at: row.updated_at || null,
+  };
+}
+
 export const dataService = {
   async fetchInspections() {
     try {
@@ -256,31 +278,209 @@ export const dataService = {
     }
   },
 
+  // ============================================================
+  // LOCATIONS / CLIENTES — W4 lifecycle (CRUD + soft-delete + bulk)
+  // Linha de fims_locations: id / data (JSONB com o objecto completo)
+  // + colunas top-level para filtros SQL: name, address, supervisor_id,
+  //   is_active, source ('seed'|'app'), audit (created_/deleted_).
+  // ============================================================
   async fetchLocations() {
     try {
       const { data, error } = await supabase.from('fims_locations').select('*').order('name');
       if (error) { console.warn('[dataService] fetchLocations error:', error.message); return { success: false, locations: [] }; }
-      const locations = (data || []).map(row => ({ ...row.data, id: row.data.id || row.id }));
+      const locations = (data || []).map(row => mapLocationRow(row));
       console.log(`[dataService] Fetched ${locations.length} locations`);
       return { success: true, locations };
     } catch (error) { console.error('[dataService] fetchLocations exception:', error); return { success: false, locations: [] }; }
   },
 
-  async syncLocations(locations) {
+  async createLocation(fields, user) {
     try {
-      if (!locations || locations.length === 0) return true;
-      const rows = locations.map(l => ({ id: String(l.id), data: l, name: l.name || null, updated_at: new Date().toISOString() }));
-      const batchSize = 100;
-      let successCount = 0, errorCount = 0;
-      for (let i = 0; i < rows.length; i += batchSize) {
-        const batch = rows.slice(i, i + batchSize);
-        const { error } = await supabase.from('fims_locations').upsert(batch);
-        if (error) { console.warn('[dataService] syncLocations error:', error.message); errorCount += batch.length; }
-        else { successCount += batch.length; }
+      const id = String(Date.now());
+      const name = (fields.name || "").trim();
+      if (!name) return { success: false, error: "O nome do cliente é obrigatório." };
+      const supervisor_id = fields.supervisor_id != null && fields.supervisor_id !== "" ? String(fields.supervisor_id) : null;
+      const payload = {
+        id,
+        data: { id, name, address: fields.address || "", supervisor_id: supervisor_id },
+        name,
+        address: fields.address || null,
+        supervisor_id,
+        is_active: true,
+        source: "app",
+        created_by: user?.id || null,
+        created_by_name: user?.name || null,
+        updated_at: new Date().toISOString(),
+      };
+      const { data, error } = await supabase.from('fims_locations').insert(payload).select().single();
+      if (error) { console.warn('[dataService] createLocation error:', error.message); return { success: false, error: error.message }; }
+      return { success: true, location: mapLocationRow(data) };
+    } catch (e) { console.error('[dataService] createLocation exception:', e); return { success: false, error: String(e?.message || e) }; }
+  },
+
+  async updateLocation(id, patch, user) {
+    try {
+      const idStr = String(id);
+      const { data: existing, error: fetchErr } = await supabase.from('fims_locations').select('*').eq('id', idStr).single();
+      if (fetchErr || !existing) { return { success: false, error: fetchErr?.message || "Cliente não encontrado." }; }
+      const prev = mapLocationRow(existing);
+      const merged = {
+        name: (patch.name !== undefined ? patch.name : prev.name) || "",
+        address: patch.address !== undefined ? patch.address : prev.address,
+        supervisor_id: patch.supervisor_id !== undefined ? patch.supervisor_id : prev.supervisor_id,
+        is_active: patch.is_active !== undefined ? !!patch.is_active : prev.is_active,
+      };
+      const supervisor_id = merged.supervisor_id != null && merged.supervisor_id !== "" ? String(merged.supervisor_id) : null;
+      const update = {
+        data: { id: prev.id, name: merged.name, address: merged.address || "", supervisor_id },
+        name: merged.name || null,
+        address: merged.address || null,
+        supervisor_id,
+        updated_at: new Date().toISOString(),
+      };
+      if (patch.is_active !== undefined) update.is_active = !!patch.is_active;
+      // Protecção de seed: qualquer edição de produção passa a linha a 'app'
+      // para que a sincronização do Excel nunca a sobrescreva.
+      if (existing.source === 'seed') update.source = 'app';
+      const { data: row, error } = await supabase.from('fims_locations').update(update).eq('id', idStr).select().single();
+      if (error) { console.warn('[dataService] updateLocation error:', error.message); return { success: false, error: error.message }; }
+      return { success: true, location: mapLocationRow(row) };
+    } catch (e) { console.error('[dataService] updateLocation exception:', e); return { success: false, error: String(e?.message || e) }; }
+  },
+
+  async softDeleteLocation(id, user) {
+    try {
+      const now = new Date().toISOString();
+      const { data, error } = await supabase.from('fims_locations').update({
+        deleted_at: now,
+        deleted_by: user?.id || null,
+        deleted_by_name: user?.name || null,
+        is_active: false,
+        source: 'app', // decisão de produção: proteger contra sync de seed
+        updated_at: now,
+      }).eq('id', String(id)).select().single();
+      if (error) { console.warn('[dataService] softDeleteLocation error:', error.message); return { success: false, error: error.message }; }
+      return { success: true, location: mapLocationRow(data) };
+    } catch (e) { console.error('[dataService] softDeleteLocation exception:', e); return { success: false, error: String(e?.message || e) }; }
+  },
+
+  async restoreLocation(id) {
+    try {
+      const { data, error } = await supabase.from('fims_locations').update({
+        deleted_at: null,
+        deleted_by: null,
+        deleted_by_name: null,
+        is_active: true,
+        source: 'app', // restaurado por decisão de produção
+        updated_at: new Date().toISOString(),
+      }).eq('id', String(id)).select().single();
+      if (error) { console.warn('[dataService] restoreLocation error:', error.message); return { success: false, error: error.message }; }
+      return { success: true, location: mapLocationRow(data) };
+    } catch (e) { console.error('[dataService] restoreLocation exception:', e); return { success: false, error: String(e?.message || e) }; }
+  },
+
+  async hardDeleteLocation(id) {
+    try {
+      const { error } = await supabase.from('fims_locations').delete().eq('id', String(id));
+      if (error) { console.warn('[dataService] hardDeleteLocation error:', error.message); return { success: false, error: error.message }; }
+      return { success: true };
+    } catch (e) { console.error('[dataService] hardDeleteLocation exception:', e); return { success: false, error: String(e?.message || e) }; }
+  },
+
+  async bulkSetLocationsActive(ids, active) {
+    try {
+      const { data, error } = await supabase.from('fims_locations')
+        .update({ is_active: !!active, updated_at: new Date().toISOString() })
+        .in('id', (ids || []).map(String)).select();
+      if (error) { console.warn('[dataService] bulkSetLocationsActive error:', error.message); return { success: false, error: error.message }; }
+      return { success: true, locations: (data || []).map(mapLocationRow) };
+    } catch (e) { console.error('[dataService] bulkSetLocationsActive exception:', e); return { success: false, error: String(e?.message || e) }; }
+  },
+
+  async bulkSoftDeleteLocations(ids, user) {
+    try {
+      const now = new Date().toISOString();
+      const { data, error } = await supabase.from('fims_locations')
+        .update({
+          deleted_at: now,
+          deleted_by: user?.id || null,
+          deleted_by_name: user?.name || null,
+          is_active: false,
+          source: 'app',
+          updated_at: now,
+        })
+        .in('id', (ids || []).map(String)).select();
+      if (error) { console.warn('[dataService] bulkSoftDeleteLocations error:', error.message); return { success: false, error: error.message }; }
+      return { success: true, locations: (data || []).map(mapLocationRow) };
+    } catch (e) { console.error('[dataService] bulkSoftDeleteLocations exception:', e); return { success: false, error: String(e?.message || e) }; }
+  },
+
+  // Sincronização PROTEGIDA da lista oficial (Excel/SEED_LOCATIONS):
+  //   • insere clientes de seed que faltam na BD (source='seed');
+  //   • actualiza APENAS linhas ainda marcadas source='seed' (dados oficiais);
+  //   • NUNCA toca em linhas source='app' (criadas/editadas/removidas em produção).
+  async syncSeedLocations(seedLocations) {
+    try {
+      const { data: existingRows, error } = await supabase.from('fims_locations').select('id, source, deleted_at');
+      if (error) return { success: false, error: error.message };
+      const byId = new Map((existingRows || []).map(r => [String(r.id), r]));
+      let inserted = 0, updated = 0, protectedCount = 0;
+      for (const seed of seedLocations || []) {
+        const row = byId.get(String(seed.id));
+        if (!row) {
+          const { error: insErr } = await supabase.from('fims_locations').insert({
+            id: String(seed.id),
+            data: seed,
+            name: seed.name || null,
+            address: seed.address || null,
+            supervisor_id: seed.supervisor_id != null ? String(seed.supervisor_id) : null,
+            is_active: true,
+            source: 'seed',
+          });
+          if (!insErr) inserted++; else console.warn('[dataService] syncSeedLocations insert error:', insErr.message);
+        } else if (row.source === 'seed' && !row.deleted_at) {
+          const { error: updErr } = await supabase.from('fims_locations').update({
+            data: seed,
+            name: seed.name || null,
+            address: seed.address || null,
+            supervisor_id: seed.supervisor_id != null ? String(seed.supervisor_id) : null,
+          }).eq('id', String(seed.id));
+          if (!updErr) updated++; else console.warn('[dataService] syncSeedLocations update error:', updErr.message);
+        } else {
+          protectedCount++; // produção: nunca sobrescrever
+        }
       }
-      console.log(`[dataService] Synced ${successCount} locations, ${errorCount} errors`);
-      return errorCount === 0;
-    } catch (error) { console.error('[dataService] syncLocations exception:', error); return false; }
+      console.log(`[dataService] Seed sync: ${inserted} novos, ${updated} actualizados, ${protectedCount} protegidos`);
+      return { success: true, inserted, updated, protectedCount };
+    } catch (e) { console.error('[dataService] syncSeedLocations exception:', e); return { success: false, error: String(e?.message || e) }; }
+  },
+
+  // Bootstrap: se a BD ainda está vazia, sobe a lista local completa
+  // (seed + clientes criados localmente ao longo do tempo).
+  async ensureLocationsSeeded(localLocations, seedLocations) {
+    try {
+      const { data: existingRows, error } = await supabase.from('fims_locations').select('id');
+      if (error) return { success: false, locations: [], error: error.message };
+      if ((existingRows || []).length > 0) {
+        const fetched = await this.fetchLocations();
+        return { ...fetched, alreadySeeded: true };
+      }
+      const seedIds = new Set((seedLocations || []).map(l => String(l.id)));
+      for (const loc of localLocations || []) {
+        const { error: insErr } = await supabase.from('fims_locations').insert({
+          id: String(loc.id),
+          data: loc,
+          name: loc.name || null,
+          address: loc.address || null,
+          supervisor_id: loc.supervisor_id != null ? String(loc.supervisor_id) : null,
+          is_active: loc.is_active !== false,
+          source: seedIds.has(String(loc.id)) ? 'seed' : 'app',
+        });
+        if (insErr) console.warn('[dataService] ensureLocationsSeeded insert error:', insErr.message);
+      }
+      const fetched = await this.fetchLocations();
+      return { ...fetched, alreadySeeded: false };
+    } catch (e) { console.error('[dataService] ensureLocationsSeeded exception:', e); return { success: false, locations: [], error: String(e?.message || e) }; }
   },
 
   subscribeToInspectionChanges(onChange) {

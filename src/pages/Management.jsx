@@ -2,7 +2,7 @@
 import { authService } from "../services/authService";
 import { dataService } from "../services/dataService";
 import { dataStore } from "../lib/dataStore";
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { Icon } from "../lib/icons";
 import ScoreRing from "../components/ScoreRing";
 import { ROLES, TEMPLATE_SECTIONS } from "../data/constants";
@@ -384,40 +384,444 @@ export function UsersPage({ users, setUsers }) {
 // ============================================================
 // LOCATIONS PAGE
 // ============================================================
-export function LocationsPage({ locations, setLocations, users, inspections }) {
+// ============================================================
+// CLIENTES / LOCALIZAÇÕES — gestão completa (W4, spec §3)
+// CRUD persistido no Supabase + eliminação suave (soft delete) para
+// clientes com histórico + operações em massa + busca e filtros.
+// ============================================================
+export function LocationsPage({ locations, setLocations, users, inspections, currentUser }) {
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all"); // all | active | inactive | removed
+  const [supervisorFilter, setSupervisorFilter] = useState("all");
+  const [selected, setSelected] = useState(new Set());
   const [showModal, setShowModal] = useState(false);
+  const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({ name: "", address: "", supervisor_id: "" });
+  const [formError, setFormError] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [busyIds, setBusyIds] = useState(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const t = setTimeout(() => setFeedback(null), 4500);
+    return () => clearTimeout(t);
+  }, [feedback]);
+
+  // ── Normalização + contagens ───────────────────────────
+  const all = useMemo(() => (locations || []).map(loc => ({
+    ...loc,
+    removed: !!loc.deleted_at,
+    active: !loc.deleted_at && loc.is_active !== false,
+  })), [locations]);
+  const activeCount = all.filter(l => l.active).length;
+  const inactiveCount = all.filter(l => !l.active && !l.removed).length;
+  const removedCount = all.filter(l => l.removed).length;
+
+  const inspByLoc = useMemo(() => {
+    const m = new Map();
+    for (const i of inspections || []) {
+      const k = String(i.location_id ?? "");
+      if (!k || k === "null" || k === "undefined") continue;
+      m.set(k, (m.get(k) || 0) + 1);
+    }
+    return m;
+  }, [inspections]);
+  const scoredByLoc = useMemo(() => {
+    const m = new Map();
+    for (const i of inspections || []) {
+      if (i.score_pct == null) continue;
+      const k = String(i.location_id ?? "");
+      if (!k || k === "null" || k === "undefined") continue;
+      const cur = m.get(k) || { sum: 0, n: 0 };
+      cur.sum += i.score_pct; cur.n += 1;
+      m.set(k, cur);
+    }
+    return m;
+  }, [inspections]);
+
+  const supervisors = useMemo(() =>
+    (users || []).filter(u => u.role === ROLES.SUPERVISOR || u.role === ROLES.ADMIN)
+  , [users]);
+
+  const supervisorNameOf = (loc) => {
+    const sid = loc.supervisor_id != null ? String(loc.supervisor_id) : null;
+    if (!sid) return null;
+    const u = (users || []).find(u =>
+      String(u.id) === sid ||
+      String(u.dbId ?? "") === sid ||
+      (u.dbId != null && "usr_" + u.dbId === sid));
+    return u ? u.name : null;
+  };
+
+  const locBelongsToSupervisor = (loc, sid) => {
+    const raw = loc.supervisor_id != null ? String(loc.supervisor_id) : null;
+    if (!raw) return false;
+    if (raw === sid) return true;
+    const u = (users || []).find(x => String(x.id) === sid);
+    return !!u && u.dbId != null && (raw === String(u.dbId) || raw === "usr_" + u.dbId);
+  };
+
+  // ── Filtros ────────────────────────────────────────────
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return all
+      .filter(l => {
+        if (statusFilter === "active" && !l.active) return false;
+        if (statusFilter === "inactive" && (l.removed || l.active)) return false;
+        if (statusFilter === "removed" && !l.removed) return false;
+        if (statusFilter === "all" && l.removed) return false;
+        if (supervisorFilter !== "all" && !locBelongsToSupervisor(l, supervisorFilter)) return false;
+        if (q) {
+          const hay = `${l.name || ""} ${l.address || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const rank = l => (l.removed ? 2 : l.active ? 0 : 1);
+        const r = rank(a) - rank(b);
+        return r !== 0 ? r : String(a.name || "").localeCompare(String(b.name || ""));
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [all, search, statusFilter, supervisorFilter, users]);
+
+  const allVisibleIds = filtered.map(l => String(l.id));
+  const allSelected = allVisibleIds.length > 0 && allVisibleIds.every(id => selected.has(id));
+
+  const toggleSelectAll = () => setSelected(prev => {
+    const n = new Set(prev);
+    if (allVisibleIds.every(id => n.has(id))) allVisibleIds.forEach(id => n.delete(id));
+    else allVisibleIds.forEach(id => n.add(id));
+    return n;
+  });
+  const toggleSelect = (id) => setSelected(prev => {
+    const n = new Set(prev);
+    if (n.has(String(id))) n.delete(String(id)); else n.add(String(id));
+    return n;
+  });
+
+  // ── Actualização do estado local (Supabase é a fonte de verdade) ──
+  const applyLocation = (loc) => loc && setLocations(prev => {
+    const i = prev.findIndex(l => String(l.id) === String(loc.id));
+    if (i === -1) return [...prev, loc];
+    const next = [...prev]; next[i] = loc; return next;
+  });
+  const applyLocations = (list = []) => setLocations(prev => {
+    const map = new Map(prev.map(l => [String(l.id), l]));
+    for (const loc of list) if (loc) map.set(String(loc.id), loc);
+    return Array.from(map.values());
+  });
+  const removeLocationLocal = (id) => setLocations(prev => prev.filter(l => String(l.id) !== String(id)));
+
+  const withBusy = async (id, fn) => {
+    const key = String(id);
+    setBusyIds(prev => new Set(prev).add(key));
+    try { return await fn(); }
+    finally {
+      setBusyIds(prev => { const n = new Set(prev); n.delete(key); return n; });
+    }
+  };
+
+  // ── Operações CRUD ────────────────────────────────────
+  const openCreate = () => {
+    setForm({ name: "", address: "", supervisor_id: "" });
+    setEditing(null); setFormError(null); setShowModal(true);
+  };
+  const openEdit = (loc) => {
+    setForm({
+      name: loc.name || "",
+      address: loc.address || "",
+      supervisor_id: loc.supervisor_id != null ? String(loc.supervisor_id) : "",
+    });
+    setEditing(loc); setFormError(null); setShowModal(true);
+  };
+
+  const handleCreate = async () => {
+    const name = form.name.trim();
+    if (!name) { setFormError("O nome do cliente é obrigatório."); return; }
+    setSaving(true); setFormError(null);
+    const r = await dataService.createLocation(
+      { name, address: form.address.trim(), supervisor_id: form.supervisor_id || null },
+      currentUser
+    );
+    setSaving(false);
+    if (!r.success) { setFormError(r.error || "Não foi possível guardar. Verifique a ligação e tente novamente."); return; }
+    applyLocation(r.location);
+    setShowModal(false);
+    setFeedback({ type: "ok", text: `Cliente "${name}" criado.` });
+  };
+
+  const handleUpdate = async () => {
+    const name = form.name.trim();
+    if (!name) { setFormError("O nome do cliente é obrigatório."); return; }
+    if (!editing) return;
+    setSaving(true); setFormError(null);
+    const r = await dataService.updateLocation(
+      editing.id,
+      { name, address: form.address.trim(), supervisor_id: form.supervisor_id || null },
+      currentUser
+    );
+    setSaving(false);
+    if (!r.success) { setFormError(r.error || "Não foi possível guardar. Verifique a ligação e tente novamente."); return; }
+    applyLocation(r.location);
+    setShowModal(false); setEditing(null);
+    setFeedback({ type: "ok", text: `Cliente "${name}" actualizado.` });
+  };
+
+  const handleToggleActive = (loc) => withBusy(loc.id, async () => {
+    const target = loc.is_active === false; // inverte o estado actual
+    const r = await dataService.updateLocation(loc.id, { is_active: target }, currentUser);
+    if (r.success) applyLocation(r.location);
+    else setFeedback({ type: "error", text: r.error || "Falha ao actualizar o cliente." });
+  });
+
+  // Eliminação: com histórico → soft delete (histórico intacto);
+  // sem histórico → eliminação permanente permitida.
+  const handleDelete = (loc) => withBusy(loc.id, async () => {
+    const count = inspByLoc.get(String(loc.id)) || 0;
+    if (count > 0) {
+      const msg = `"${loc.name}" tem ${count} inspeções no histórico.\n\nO cliente será removido da lista activa (eliminação suave) — todo o histórico de inspeções e relatórios fica intacto.\n\nContinuar?`;
+      if (!window.confirm(msg)) return;
+      const r = await dataService.softDeleteLocation(loc.id, currentUser);
+      if (r.success) { applyLocation(r.location); setFeedback({ type: "ok", text: `"${loc.name}" removido (histórico preservado).` }); }
+      else setFeedback({ type: "error", text: r.error || "Falha ao remover o cliente." });
+    } else {
+      if (!window.confirm(`"${loc.name}" não tem inspeções associadas.\n\nEliminar permanentemente o cliente? Esta acção não pode ser desfeita.`)) return;
+      const r = await dataService.hardDeleteLocation(loc.id);
+      if (r.success) { removeLocationLocal(loc.id); setFeedback({ type: "ok", text: `"${loc.name}" eliminado permanentemente.` }); }
+      else setFeedback({ type: "error", text: r.error || "Falha ao eliminar o cliente." });
+    }
+  });
+
+  const handleRestore = (loc) => withBusy(loc.id, async () => {
+    const r = await dataService.restoreLocation(loc.id);
+    if (r.success) { applyLocation(r.location); setFeedback({ type: "ok", text: `"${loc.name}" restaurado e activo.` }); }
+    else setFeedback({ type: "error", text: r.error || "Falha ao restaurar o cliente." });
+  });
+
+  const handlePermanentDelete = (loc) => withBusy(loc.id, async () => {
+    const count = inspByLoc.get(String(loc.id)) || 0;
+    if (count > 0) {
+      setFeedback({ type: "error", text: `Cliente com ${count} inspeções não pode ser eliminado permanentemente.` });
+      return;
+    }
+    if (!window.confirm(`Eliminar "${loc.name}" permanentemente? Não pode ser desfeito.`)) return;
+    const r = await dataService.hardDeleteLocation(loc.id);
+    if (r.success) { removeLocationLocal(loc.id); setFeedback({ type: "ok", text: `"${loc.name}" eliminado permanentemente.` }); }
+    else setFeedback({ type: "error", text: r.error || "Falha ao eliminar o cliente." });
+  });
+
+  // ── Operações em massa ─────────────────────────────────
+  const handleBulkActivate = async (active) => {
+    const ids = Array.from(selected);
+    if (!ids.length || bulkBusy) return;
+    setBulkBusy(true);
+    const r = await dataService.bulkSetLocationsActive(ids, active);
+    setBulkBusy(false);
+    if (r.success) {
+      applyLocations(r.locations); setSelected(new Set());
+      setFeedback({ type: "ok", text: `${ids.length} cliente(s) ${active ? "activados" : "desactivados"}.` });
+    } else setFeedback({ type: "error", text: r.error || "Falha na operação." });
+  };
+
+  const handleBulkRemove = async () => {
+    const ids = Array.from(selected);
+    if (!ids.length || bulkBusy) return;
+    if (!window.confirm(`Remover ${ids.length} cliente(s) seleccionado(s)?\n\nClientes com inspeções ficam apenas removidos da lista activa — o histórico mantém-se intacto.`)) return;
+    setBulkBusy(true);
+    const r = await dataService.bulkSoftDeleteLocations(ids, currentUser);
+    setBulkBusy(false);
+    if (r.success) {
+      applyLocations(r.locations); setSelected(new Set());
+      setFeedback({ type: "ok", text: `${ids.length} cliente(s) removidos (histórico preservado).` });
+    } else setFeedback({ type: "error", text: r.error || "Falha ao remover os clientes." });
+  };
+
+  // ── Render ─────────────────────────────────────────────
+  const showSelectColumn = statusFilter !== "removed";
 
   return (
     <div>
       <div className="page-header">
-        <div><div className="page-title">Localizações</div><div className="page-sub">{locations.length} locais</div></div>
-        <button className="btn btn-primary btn-sm" onClick={() => setShowModal(true)}><Icon name="plus" size={13} />Nova Localização</button>
+        <div>
+          <div className="page-title">Clientes / Localizações</div>
+          <div className="page-sub">{activeCount} activos · {inactiveCount} inactivos · {removedCount} removidos</div>
+        </div>
+        <button className="btn btn-primary btn-sm" onClick={openCreate}><Icon name="plus" size={13} />Novo Cliente</button>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12 }}>
-        {locations.map(loc => {
-          const locInsp = inspections.filter(i => String(i.location_id) === String(loc.id) && i.score_pct !== null);
-          const avg = locInsp.length ? Math.round(locInsp.reduce((s, i) => s + i.score_pct, 0) / locInsp.length) : null;
-          return (
-            <div key={loc.id} className="card">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 10 }}>
-                <div><div style={{ fontSize: 14, fontWeight: 500 }}>{loc.name}</div><div style={{ fontSize: 12, color: "#888", marginTop: 2 }}>{loc.address}</div></div>
-                <ScoreRing pct={avg} size={44} />
-              </div>
-              <div style={{ fontSize: 12, color: "#888" }}>{locInsp.length} inspeções realizadas</div>
-            </div>
-          );
-        })}
+
+      {feedback && (
+        <div style={{
+          marginBottom: 12, padding: "10px 14px", borderRadius: 8, fontSize: 13, fontWeight: 500,
+          background: feedback.type === "ok" ? "#EAF3DE" : "#FCEBEB",
+          color: feedback.type === "ok" ? "#3B6D11" : "#A32D2D",
+        }}>{feedback.text}</div>
+      )}
+
+      <div className="card" style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginBottom: 12 }}>
+        <div style={{ position: "relative", flex: "1 1 220px", minWidth: 180 }}>
+          <input
+            className="form-input"
+            style={{ paddingLeft: 34 }}
+            placeholder="Buscar por nome ou endereço..."
+            value={search}
+            onChange={e => { setSearch(e.target.value); setSelected(new Set()); }}
+          />
+          <span style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "#888", display: "inline-flex" }}>
+            <Icon name="search" size={15} />
+          </span>
+        </div>
+        <select className="form-select" style={{ width: "auto" }} value={statusFilter}
+          onChange={e => { setStatusFilter(e.target.value); setSelected(new Set()); }}>
+          <option value="all">Activos + Inactivos</option>
+          <option value="active">Activos</option>
+          <option value="inactive">Inactivos</option>
+          <option value="removed">Removidos</option>
+        </select>
+        <select className="form-select" style={{ width: "auto" }} value={supervisorFilter}
+          onChange={e => { setSupervisorFilter(e.target.value); setSelected(new Set()); }}>
+          <option value="all">Todos os supervisores</option>
+          {supervisors.map(u => <option key={u.id} value={String(u.id)}>{u.name}</option>)}
+        </select>
       </div>
+
+      {showSelectColumn && selected.size > 0 && (
+        <div className="card" style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 12, background: "#F1EFE8" }}>
+          <div style={{ fontSize: 13, fontWeight: 500, marginRight: 4 }}>{selected.size} seleccionado(s)</div>
+          <button className="btn btn-secondary btn-sm" disabled={bulkBusy} onClick={() => handleBulkActivate(true)}><Icon name="check" size={13} />Activar</button>
+          <button className="btn btn-secondary btn-sm" disabled={bulkBusy} onClick={() => handleBulkActivate(false)}><Icon name="x" size={13} />Desactivar</button>
+          <button className="btn btn-danger btn-sm" disabled={bulkBusy} onClick={handleBulkRemove}><Icon name="trash" size={13} />Remover</button>
+          <button className="btn btn-secondary btn-sm" disabled={bulkBusy} onClick={() => setSelected(new Set())}>Limpar</button>
+        </div>
+      )}
+
+      <div className="card" style={{ padding: 0 }}>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                {showSelectColumn && (
+                  <th style={{ width: 36, textAlign: "center" }}>
+                    <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} aria-label="Seleccionar todos os clientes" />
+                  </th>
+                )}
+                <th>Cliente</th>
+                <th>Endereço</th>
+                <th>Supervisor</th>
+                <th style={{ textAlign: "center" }}>Inspeções</th>
+                <th style={{ textAlign: "center" }}>Score</th>
+                <th>Estado</th>
+                <th style={{ textAlign: "right" }}>Acções</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map(loc => {
+                const count = inspByLoc.get(String(loc.id)) || 0;
+                const sc = scoredByLoc.get(String(loc.id));
+                const avg = sc && sc.n ? Math.round(sc.sum / sc.n) : null;
+                const supName = supervisorNameOf(loc);
+                const busy = busyIds.has(String(loc.id));
+                return (
+                  <tr key={loc.id}>
+                    {showSelectColumn && (
+                      <td style={{ textAlign: "center" }}>
+                        <input
+                          type="checkbox"
+                          checked={selected.has(String(loc.id))}
+                          onChange={() => toggleSelect(loc.id)}
+                          aria-label={`Seleccionar ${loc.name}`}
+                        />
+                      </td>
+                    )}
+                    <td>
+                      <div style={{ fontWeight: 500, display: "flex", alignItems: "center", gap: 6 }}>
+                        <span>{loc.name}</span>
+                        {loc.source === "seed" && (
+                          <span className="badge badge-reviewed" title="Cliente da lista oficial (Excel). Edições feitas aqui ficam protegidas contra futuras sincronizações.">Oficial</span>
+                        )}
+                      </div>
+                      {loc.removed && (
+                        <div style={{ fontSize: 11, color: "#A32D2D", marginTop: 2 }}>
+                          Removido{loc.deleted_by_name ? ` por ${loc.deleted_by_name}` : ""}{loc.deleted_at ? ` · ${new Date(loc.deleted_at).toLocaleDateString("pt-PT")}` : ""}
+                        </div>
+                      )}
+                    </td>
+                    <td style={{ color: "#666" }}>{loc.address || "—"}</td>
+                    <td style={{ color: "#666" }}>{supName || "—"}</td>
+                    <td style={{ textAlign: "center" }}>{count}</td>
+                    <td style={{ textAlign: "center" }}><ScoreRing pct={avg} size={32} /></td>
+                    <td>
+                      {loc.removed ? <span className="badge badge-critical">Removido</span>
+                        : loc.active ? <span className="badge badge-ok">Activo</span>
+                        : <span className="badge badge-reviewed">Inactivo</span>}
+                    </td>
+                    <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                      {loc.removed ? (
+                        <>
+                          <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => handleRestore(loc)}>Restaurar</button>{" "}
+                          <button className="btn btn-danger btn-sm" disabled={busy} onClick={() => handlePermanentDelete(loc)}>Eliminar</button>
+                        </>
+                      ) : (
+                        <>
+                          <button className="icon-btn" title="Editar cliente" disabled={busy} onClick={() => openEdit(loc)}><Icon name="edit" size={14} /></button>{" "}
+                          <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => handleToggleActive(loc)}>{loc.active ? "Desativar" : "Ativar"}</button>{" "}
+                          <button className="btn btn-danger btn-sm" disabled={busy} onClick={() => handleDelete(loc)}><Icon name="trash" size={12} />Remover</button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={showSelectColumn ? 8 : 7} style={{ textAlign: "center", padding: "28px 0", color: "#888" }}>
+                    Nenhum cliente encontrado.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {showModal && (
-        <div className="modal-overlay" onClick={() => setShowModal(false)}>
+        <div className="modal-overlay" onClick={() => { if (!saving) { setShowModal(false); setEditing(null); } }}>
           <div className="modal" onClick={e => e.stopPropagation()}>
-            <div className="modal-header"><div style={{ fontSize: 15, fontWeight: 500 }}>Nova Localização</div><button className="icon-btn" onClick={() => setShowModal(false)}><Icon name="x" size={14} /></button></div>
-            <div className="modal-body">
-              <div className="form-group"><label className="form-label">Nome do Local</label><input className="form-input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} /></div>
-              <div className="form-group"><label className="form-label">Endereço</label><input className="form-input" value={form.address} onChange={e => setForm(f => ({ ...f, address: e.target.value }))} /></div>
+            <div className="modal-header">
+              <div style={{ fontSize: 15, fontWeight: 500 }}>{editing ? "Editar Cliente" : "Novo Cliente"}</div>
+              <button className="icon-btn" onClick={() => { setShowModal(false); setEditing(null); }} disabled={saving}><Icon name="x" size={14} /></button>
             </div>
-            <div className="modal-footer"><button className="btn btn-secondary" onClick={() => setShowModal(false)}>Cancelar</button><button className="btn btn-primary" onClick={() => { setLocations(prev => [...prev, { id: Date.now(), ...form }]); setShowModal(false); }}>Criar</button></div>
+            <div className="modal-body">
+              <div className="form-group">
+                <label className="form-label">Nome do Cliente *</label>
+                <input className="form-input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="Ex.: Baker Hughes" />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Endereço</label>
+                <input className="form-input" value={form.address} onChange={e => setForm(f => ({ ...f, address: e.target.value }))} placeholder="Ex.: Maputo, Moçambique" />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Supervisor Responsável</label>
+                <select className="form-select" value={form.supervisor_id} onChange={e => setForm(f => ({ ...f, supervisor_id: e.target.value }))}>
+                  <option value="">— Sem supervisor atribuído —</option>
+                  {supervisors.map(u => <option key={u.id} value={String(u.id)}>{u.name}</option>)}
+                </select>
+              </div>
+              {formError && <div style={{ fontSize: 12, color: "#A32D2D", marginBottom: 8 }}>{formError}</div>}
+              <div style={{ fontSize: 11, color: "#888" }}>
+                {editing
+                  ? "As alterações são guardadas no Supabase e propagam em tempo real aos outros dispositivos."
+                  : "O cliente é criado no Supabase e fica imediatamente disponível para novas inspeções."}
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" onClick={() => { setShowModal(false); setEditing(null); }} disabled={saving}>Cancelar</button>
+              <button className="btn btn-primary" onClick={editing ? handleUpdate : handleCreate} disabled={saving}>
+                {saving ? "A guardar..." : editing ? "Guardar" : "Criar"}
+              </button>
+            </div>
           </div>
         </div>
       )}

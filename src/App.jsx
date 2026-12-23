@@ -150,7 +150,9 @@ function NewInspectionModal({ locations, users, currentUser, onClose, onCreate }
             <label className="form-label">Localização (Cliente) *</label>
             <select className="form-select" value={locId} onChange={handleLocationChange}>
               <option value="">Selecionar localização...</option>
-              {locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+              {locations
+                .filter(l => !l.deleted_at && l.is_active !== false)
+                .map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
             </select>
           </div>
           {selectedClient && (
@@ -274,19 +276,38 @@ function AppContent() {
 
         setInspections(savedInspections || genSeedInspections());
 
-        // MIGRAÇÃO: sincronizar a lista operacional com a lista oficial do Excel.
-        // Executada apenas uma vez por versão. Não altera o histórico de inspecções.
-        if (savedLocationMigrationVersion !== LOCATION_MIGRATION_VERSION) {
-          await dataStore.set(STORAGE_KEYS.LOCATIONS, SEED_LOCATIONS);
-          await dataStore.set(
-            "fims_locations_migration_version",
-            LOCATION_MIGRATION_VERSION
-          );
-          setLocations(SEED_LOCATIONS);
-          console.log("[App] Lista oficial de clientes actualizada:", SEED_LOCATIONS.length);
-        } else {
-          setLocations(savedLocations || SEED_LOCATIONS);
+        // CLIENTES (W4): o Supabase é a fonte de verdade. A lista oficial do Excel
+        // sincroniza de forma PROTEGIDA: insere clientes em falta e actualiza
+        // apenas linhas 'seed' — NUNCA sobrescreve clientes criados/editados/
+        // removidos em produção (source='app').
+        let loadedLocations = savedLocations || SEED_LOCATIONS;
+        try {
+          const { dataService } = await import('./services/dataService');
+          if (savedLocationMigrationVersion !== LOCATION_MIGRATION_VERSION) {
+            await dataStore.set(
+              "fims_locations_migration_version",
+              LOCATION_MIGRATION_VERSION
+            );
+            await dataService.syncSeedLocations(SEED_LOCATIONS);
+            console.log("[App] Lista oficial de clientes sincronizada (protegida)");
+          }
+          // Bootstrap: se a tabela ainda estiver vazia, sobe a lista local
+          // completa (seed + clientes criados localmente ao longo do tempo).
+          const boot = await dataService.ensureLocationsSeeded(loadedLocations, SEED_LOCATIONS);
+          if (boot.success && boot.locations.length > 0) {
+            loadedLocations = boot.locations;
+            await dataStore.set(STORAGE_KEYS.LOCATIONS, boot.locations);
+            console.log("[App] Clientes carregados do Supabase:", boot.locations.length,
+              boot.alreadySeeded === false ? "(bootstrap inicial concluído)" : "");
+          } else if (savedLocationMigrationVersion !== LOCATION_MIGRATION_VERSION) {
+            // Offline no primeiro arranque da nova versão: fallback local (comportamento antigo)
+            await dataStore.set(STORAGE_KEYS.LOCATIONS, SEED_LOCATIONS);
+            loadedLocations = SEED_LOCATIONS;
+          }
+        } catch (e) {
+          console.warn("[App] Supabase indisponível para clientes — a usar lista local:", e?.message || e);
         }
+        setLocations(loadedLocations);
         
         let loadedUsers = savedUsers || SEED_USERS;
         try {
@@ -460,6 +481,29 @@ function AppContent() {
   useEffect(() => { if (isInitialized) dataStore.set(STORAGE_KEYS.USERS, users); }, [users, isInitialized]);
   useEffect(() => { if (isInitialized) dataStore.set(STORAGE_KEYS.LOCATIONS, locations); }, [locations, isInitialized]);
   useEffect(() => { if (isInitialized) dataStore.set(STORAGE_KEYS.LOGS, auditLogs); }, [auditLogs, isInitialized]);
+
+  // --- CLIENTES EM TEMPO REAL (W4): alterações de outros dispositivos propagam ---
+  useEffect(() => {
+    if (!isInitialized) return;
+    let unsubscribed = false;
+    let cleanup = null;
+    (async () => {
+      try {
+        const { dataService } = await import('./services/dataService');
+        cleanup = dataService.subscribeToLocationChanges(async () => {
+          if (unsubscribed) return;
+          try {
+            const r = await dataService.fetchLocations();
+            // só substitui o estado quando há conteúdo (evita apagar a lista num glitch de rede)
+            if (!unsubscribed && r.success && r.locations.length > 0) {
+              setLocations(r.locations);
+            }
+          } catch (e) { /* ignora — a próxima tentativa corrige */ }
+        });
+      } catch (e) { /* realtime indisponível — sem problema */ }
+    })();
+    return () => { unsubscribed = true; if (cleanup) cleanup(); };
+  }, [isInitialized]);
   useEffect(() => {
     if (!currentUser) return;
     const runChecks = async () => {
@@ -1247,7 +1291,7 @@ function AppContent() {
           ) : page === "users" ? (
             <UsersPage users={users} setUsers={setUsers} />
           ) : page === "locations" ? (
-            <LocationsPage locations={locations} setLocations={setLocations} users={users} inspections={accessibleInspections} />
+            <LocationsPage locations={locations} setLocations={setLocations} users={users} inspections={accessibleInspections} currentUser={currentUser} />
           ) : page === "templates" ? (
             <TemplatesPage />
           ) : page === "activity_report" ? (
